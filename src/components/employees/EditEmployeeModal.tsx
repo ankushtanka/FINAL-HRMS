@@ -28,6 +28,9 @@ import {
   Check,
 } from 'lucide-react';
 
+import { endsTeamAssignment } from '@/lib/reportingHierarchy';
+import { ReportingManagerSelect } from './ReportingManagerSelect';
+
 interface EditEmployeeModalProps {
   isOpen: boolean;
   employee: Employee | null;
@@ -129,6 +132,7 @@ export const EditEmployeeModal: React.FC<EditEmployeeModalProps> = ({
     country: 'India',
     department: effectiveDepartments[0] || 'General',
     designation: effectiveDesignations[0] || 'Staff',
+    role: '',
     manager: '',
     location: 'Headquarters',
     employmentType: 'Full-time' as EmploymentType,
@@ -178,6 +182,7 @@ export const EditEmployeeModal: React.FC<EditEmployeeModalProps> = ({
         country: employee.country || 'India',
         department: employee.department || effectiveDepartments[0] || 'General',
         designation: employee.designation || effectiveDesignations[0] || 'Staff',
+        role: employee.role || '',
         manager: employee.manager || '',
         location: employee.location || 'Headquarters',
         employmentType: (employee.employmentType || 'Full-time') as EmploymentType,
@@ -370,7 +375,8 @@ export const EditEmployeeModal: React.FC<EditEmployeeModalProps> = ({
         employmentType: formData.employmentType,
         joiningDate: formData.joiningDate,
         status: formData.status,
-        manager: formData.manager.trim(),
+        ...(formData.manager !== employee.manager ? { managerId: formData.manager } : {}),
+        ...(formData.role !== employee.role && ['EMPLOYEE', 'MANAGER'].includes(formData.role) ? { role: formData.role } : {}),
         shift: formData.shift.trim(),
         grade: formData.grade.trim(),
         avatar: formData.avatar,
@@ -414,6 +420,7 @@ export const EditEmployeeModal: React.FC<EditEmployeeModalProps> = ({
       const updatedEmployee: Employee = {
         ...employee,
         ...payload,
+        manager: formData.manager,
         profilePhoto: photoMeta || employee.profilePhoto,
       };
 
@@ -630,6 +637,7 @@ export const EditEmployeeModal: React.FC<EditEmployeeModalProps> = ({
                     className="mt-1 w-full rounded-xl border border-slate-200 p-2.5 bg-white focus:border-orange-500 focus:ring-1 focus:ring-orange-500 font-medium"
                   >
                     <option value="Active">Active</option>
+                    <option value="Inactive">Inactive</option>
                     <option value="Probation">Probation</option>
                     <option value="On Leave">On Leave</option>
                     <option value="Suspended">Suspended</option>
@@ -637,6 +645,11 @@ export const EditEmployeeModal: React.FC<EditEmployeeModalProps> = ({
                     <option value="Terminated">Terminated</option>
                     <option value="Former Employee">Former Employee</option>
                   </select>
+                  {employee.role === 'MANAGER' && endsTeamAssignment(formData.status) && formData.status !== employee.status && (
+                    <p role="status" className="mt-2 text-xs font-medium text-amber-800">
+                      Saving this status will unassign all direct reports, including interns.
+                    </p>
+                  )}
                 </div>
 
                 <div>
@@ -652,15 +665,19 @@ export const EditEmployeeModal: React.FC<EditEmployeeModalProps> = ({
               </div>
 
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                {['EMPLOYEE', 'MANAGER'].includes(employee.role || '') && (
+                  <label className="block font-bold text-slate-900">Portal Access Role
+                    <select value={formData.role} onChange={e => setFormData({ ...formData, role: e.target.value })}
+                      className="mt-1 w-full rounded-xl border border-slate-200 bg-white p-2.5 font-medium">
+                      <option value="EMPLOYEE">Employee</option>
+                      <option value="MANAGER">Manager</option>
+                    </select>
+                    {formData.role !== employee.role && <span className="text-xs font-normal">Sign in again after saving to use the new portal.</span>}
+                  </label>
+                )}
                 <div>
-                  <label className="font-bold text-slate-900">Reporting Manager</label>
-                  <input
-                    type="text"
-                    value={formData.manager}
-                    onChange={(e) => setFormData({ ...formData, manager: e.target.value })}
-                    className="mt-1 w-full rounded-xl border border-slate-200 p-2.5 focus:border-orange-500 focus:ring-1 focus:ring-orange-500 font-medium"
-                    placeholder="e.g. Rajesh Kumar"
-                  />
+                  <ReportingManagerSelect employeeId={employee.employeeId} value={formData.manager}
+                  onChange={manager => setFormData({ ...formData, manager })} />
                 </div>
 
                 <div>

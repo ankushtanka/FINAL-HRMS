@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { ObjectId } from 'mongodb';
+import { MongoServerError, ObjectId } from 'mongodb';
 import { connectToDatabase } from '@/lib/mongodb';
 import { getAuthContext, checkPermissions } from '@/lib/auth';
 import { logAuditEvent } from '@/lib/audit';
@@ -222,7 +222,7 @@ export async function POST(req: NextRequest) {
     }
     const nowTimeStr = getISTTimeString(now); // Formatted in Asia/Kolkata!
 
-    const { db } = await connectToDatabase();
+    const { db, client } = await connectToDatabase();
     const orgId = auth.organizationId;
     const targetEmployee = await db.collection('employees').findOne({
       organizationId: orgId,
@@ -544,54 +544,91 @@ export async function POST(req: NextRequest) {
         updatedAt: now,
       };
 
-      await db.collection('attendance').updateOne(
-        { organizationId: orgId, employeeId: targetEmpId, date: targetDate },
-        { $set: updateData }
-      );
-
+      const attendance = db.collection('attendance');
+      const key = { organizationId: orgId, employeeId: targetEmpId, date: targetDate };
+      let taskSyncFailed = false;
       if (isIntern && workReport) {
         const managerId = targetEmployee.managerId || targetEmployee.reportingTo || '';
-        await db.collection('daily_work_reports').updateOne(
-          { organizationId: orgId, employeeId: targetEmpId, date: targetDate },
-          {
-            $set: {
-              organizationId: orgId,
-              employeeId: targetEmpId,
-              managerId,
-              date: targetDate,
-              attendanceId: String(existingToday._id),
-              clockIn: existingToday.checkIn || formatISTTime(existingToday.checkInTime),
-              clockOut: nowTimeStr,
-              hours: hoursWorked,
-              taskUpdates: submittedTaskUpdates,
-              extraWork: submittedExtraWork,
-              blockers: typeof workReport.blockers === 'string' ? workReport.blockers.trim() : '',
-              submittedAt: now,
-              reviewStatus: 'PENDING',
-              managerComment: '',
-              updatedAt: now,
-            },
-            $setOnInsert: { createdAt: now },
-          },
-          { upsert: true }
-        );
+        const openPunch = {
+          ...key,
+          _id: existingToday._id,
+          checkOut: existingToday.checkOut ?? null,
+          checkOutTime: existingToday.checkOutTime ?? null,
+        };
+        const reports = db.collection('daily_work_reports');
+        const report = {
+          _id: new ObjectId(),
+          organizationId: orgId,
+          employeeId: targetEmpId,
+          managerId,
+          date: targetDate,
+          attendanceId: String(existingToday._id),
+          clockIn: existingToday.checkIn || formatISTTime(existingToday.checkInTime),
+          clockOut: nowTimeStr,
+          hours: hoursWorked,
+          taskUpdates: submittedTaskUpdates,
+          extraWork: submittedExtraWork,
+          blockers: typeof workReport.blockers === 'string' ? workReport.blockers.trim() : '',
+          submittedAt: now,
+          reviewStatus: 'PENDING',
+          managerComment: '',
+          updatedAt: now,
+          createdAt: now,
+        };
 
-        await applyWorkReportTaskUpdates(db, submittedTaskUpdates, {
-          organizationId: orgId, employeeId: targetEmpId, userId: auth.userId, name: empName,
-        }, now);
+        let saved = false;
+        try {
+          try {
+            saved = await client.withSession(session => session.withTransaction(async () => {
+              const punch = await attendance.updateOne(openPunch, { $set: updateData }, { session });
+              if (!punch.matchedCount) return false;
+              await reports.insertOne(report, { session });
+              return true;
+            }));
+          } catch (error) {
+            // Standalone MongoDB has no transactions. Reserve the unique daily report first.
+            if (!(error instanceof MongoServerError && error.code === 20 && /transaction numbers/i.test(error.message))) throw error;
+            await reports.insertOne(report);
+            try {
+              const punch = await attendance.updateOne(openPunch, { $set: updateData });
+              saved = punch.matchedCount === 1;
+            } finally {
+              // A lost response can mean the punch actually committed.
+              if (!saved && !await attendance.findOne({ ...key, checkOutTime: now })) {
+                await reports.deleteOne({ _id: report._id });
+              }
+            }
+          }
+        } catch (error) {
+          if (!(error instanceof MongoServerError && error.code === 11000)) {
+            console.error('[Attendance] Intern checkout failed:', error);
+            return NextResponse.json({ success: false, message: 'Checkout could not be confirmed. Refresh attendance and try again.' }, { status: 503 });
+          }
+        }
+        if (!saved) {
+          return NextResponse.json({ success: false, message: 'Attendance or work report already changed. Refresh attendance.' }, { status: 409 });
+        }
+
+        try {
+          await applyWorkReportTaskUpdates(db, submittedTaskUpdates, {
+            organizationId: orgId, employeeId: targetEmpId, userId: auth.userId, name: empName,
+          }, now);
+        } catch (error) {
+          taskSyncFailed = true;
+          console.error('[Attendance] Report saved but task updates failed:', error);
+        }
 
         if (managerId) {
-          await db.collection('notifications').insertOne({
-            organizationId: orgId,
-            recipientEmployeeId: managerId,
-            title: 'Daily Work Report Submitted',
-            message: `${empName} clocked out (${hoursWorked} hrs) and submitted their daily work log.`,
-            type: 'WORK_REPORT_SUBMITTED',
-            read: false,
-            createdAt: now,
-          });
-
           try {
+            await db.collection('notifications').insertOne({
+              organizationId: orgId,
+              recipientEmployeeId: managerId,
+              title: 'Daily Work Report Submitted',
+              message: `${empName} clocked out (${hoursWorked} hrs) and submitted their daily work log.`,
+              type: 'WORK_REPORT_SUBMITTED',
+              read: false,
+              createdAt: now,
+            });
             const managerQuery: Record<string, any> = { organizationId: orgId };
             if (ObjectId.isValid(String(managerId))) {
               managerQuery.$or = [{ employeeId: String(managerId) }, { _id: new ObjectId(String(managerId)) }];
@@ -615,10 +652,12 @@ export async function POST(req: NextRequest) {
                 html: `<div style="font-family:Arial,sans-serif;white-space:pre-wrap">${escapedText}</div>`,
               });
             }
-          } catch (emailError) {
-            console.error('[Attendance] Work report email dispatch failed:', emailError);
+          } catch (error) {
+            console.error('[Attendance] Work report notification failed:', error);
           }
         }
+      } else {
+        await attendance.updateOne(key, { $set: updateData });
       }
 
       await logAuditEvent(req, 'CLOCK_OUT', { employeeId: targetEmpId, details: { ...updateData, checkOutGeo: summarizePunchGeo(updateData.checkOutGeo) } });
@@ -661,7 +700,9 @@ export async function POST(req: NextRequest) {
 
       return NextResponse.json({
         success: true,
-        message: `Checked out at ${nowTimeStr}.`,
+        message: taskSyncFailed
+          ? 'Checked out and report saved. Please check your daily tasks and retry any missing updates.'
+          : `Checked out at ${nowTimeStr}.`,
         data: {
           ...existingToday,
           ...updateData,

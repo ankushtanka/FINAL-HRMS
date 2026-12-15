@@ -1,3 +1,4 @@
+import { lockReportingChanges, reportingBusyMessage, reportingLoopMessage, wouldCreateReportingLoop } from '@/lib/reportingHierarchy';
 import { NextRequest, NextResponse } from 'next/server';
 import { connectToDatabase } from '@/lib/mongodb';
 import { getAuthContext, checkPermissions } from '@/lib/auth';
@@ -300,6 +301,7 @@ export async function GET(req: NextRequest) {
 
 // POST /api/v1/super-admin/users - Create system user and send account invitation (Super Admin Only)
 export async function POST(req: NextRequest) {
+  let releaseReporting: (() => Promise<void>) | null = null;
   try {
     const auth = await getAuthContext(req);
     const perm = checkPermissions(auth, ['SUPER_ADMIN']);
@@ -427,6 +429,11 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    if (managerId) {
+      releaseReporting = await lockReportingChanges(db, orgId);
+      if (!releaseReporting) return NextResponse.json({ success: false, message: reportingBusyMessage }, { status: 409 });
+    }
+
     // 5. Reporting Manager Validation (where applicable - Super Admins do not report to anyone)
     let validatedManagerId = '';
     if (requestedRole !== 'SUPER_ADMIN' && managerId && managerId.trim() && managerId.trim() !== 'none' && managerId.trim() !== 'None') {
@@ -459,6 +466,9 @@ export async function POST(req: NextRequest) {
       }
 
       validatedManagerId = mgrDoc.employeeId || cleanMgr;
+      if (await wouldCreateReportingLoop(db, orgId, employeeId, validatedManagerId)) {
+        return NextResponse.json({ success: false, message: reportingLoopMessage }, { status: 409 });
+      }
     }
 
     // 6. Role-Based Account Creation: Create Employee Profile
@@ -536,6 +546,9 @@ export async function POST(req: NextRequest) {
       { $set: userDoc, $setOnInsert: { createdAt: now } },
       { upsert: true }
     );
+
+    await releaseReporting?.();
+    releaseReporting = null;
 
     // 8. Generate 6-digit OTP for invitation completion (Single-use, 24-hr TTL)
     const rawOtp = generateNumericOTP(6);
@@ -632,6 +645,8 @@ export async function POST(req: NextRequest) {
       { success: false, message: error.message || 'Failed to create user account and issue invitation.' },
       { status: 500 }
     );
+  } finally {
+    await releaseReporting?.();
   }
 }
 

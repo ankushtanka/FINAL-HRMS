@@ -6,7 +6,7 @@ import { AdminLayout } from '@/components/layout/AdminLayout';
 import { openCheckInDialog } from '@/components/attendance/checkInDialog';
 import { ClockOutReportDialog } from '@/components/attendance/ClockOutReportDialog';
 import { WfhStatusBadge } from '@/components/attendance/WfhWidgets';
-import { InternPolicyCard, fetchInternPolicy, type InternPolicyData } from '@/components/interns/InternPolicyCard';
+import { InternPolicyCard, PolicyNotice, useInternPolicies } from '@/components/interns/InternPolicyCard';
 import { InternAttendanceCalendar } from '@/components/interns/InternAttendanceCalendar';
 import { useAuthStore } from '@/store/authStore';import Link from 'next/link';
 import { getISTDateString, formatISTTime } from '@/lib/dateUtils';
@@ -196,10 +196,8 @@ export default function EmployeeDashboardPage() {
   }, [fetchDashboardData]);
 
   // Interns: monthly leave / WFH usage and internship end date (null for regular employees)
-  const [internPolicy, setInternPolicy] = useState<InternPolicyData | null>(null);
-  useEffect(() => {
-    fetchInternPolicy().then(setInternPolicy);
-  }, [leaveRequests]);
+  const policyState = useInternPolicies();
+  const internPolicy = policyState.policy;
   const isInternUser = internPolicy?.isIntern === true;
 
   // Derived metrics from real context  
@@ -269,6 +267,7 @@ export default function EmployeeDashboardPage() {
         pageTitle="Employee Workspace"
         breadcrumbs={[{ label: 'Dashboard', href: '/employee/dashboard' }]}
       >
+        <PolicyNotice state={policyState} />
         <ClockOutReportDialog
           open={clockOutOpen}
           onClose={() => setClockOutOpen(false)}
@@ -509,8 +508,8 @@ export default function EmployeeDashboardPage() {
                   <CalendarDays className="h-4 w-4 text-emerald-600 group-hover:scale-110 transition-transform" />
                 </div>
                 <p className="mt-2 text-xl font-black text-emerald-600">
-                  {isInternUser && internPolicy?.usage
-                    ? Math.max(0, internPolicy.usage.leaveLimit - internPolicy.usage.leaveApproved)
+                  {!internPolicy ? '--' : isInternUser && internPolicy.usage
+                    ? Math.max(0, internPolicy.usage.leaveLimit - internPolicy.usage.leaveApproved - internPolicy.usage.leavePending)
                     : totalRemainingLeave}{' '}
                   <span className="text-xs font-semibold text-slate-400">Days</span>
                 </p>
@@ -626,7 +625,7 @@ export default function EmployeeDashboardPage() {
                 {isInternUser && <InternPolicyCard policy={internPolicy} />}
 
                 {/* My Leave Balance */}
-                <div className={`rounded-xl border border-[#F0E4D6] bg-white p-5 shadow-xs space-y-4 ${isInternUser ? 'hidden' : ''}`}>
+                <div className={`rounded-xl border border-[#F0E4D6] bg-white p-5 shadow-xs space-y-4 ${!internPolicy || isInternUser ? 'hidden' : ''}`}>
                   <div className="flex items-center justify-between border-b border-[#F0E4D6] pb-3 shrink-0">
                     <h3 className="text-sm font-extrabold text-slate-900 flex items-center gap-2">
                       <CalendarDays className="h-4 w-4 text-[#C2410C]" />

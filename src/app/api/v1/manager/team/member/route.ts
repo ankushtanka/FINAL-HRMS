@@ -1,3 +1,4 @@
+import { lockReportingChanges, reportingBusyMessage, endsTeamAssignment, unassignDirectReports } from '@/lib/reportingHierarchy';
 import { NextRequest, NextResponse } from 'next/server';
 import { connectToDatabase } from '@/lib/mongodb';
 import { getAuthContext, checkPermissions } from '@/lib/auth';
@@ -6,6 +7,7 @@ import { logAuditEvent } from '@/lib/audit';
 export const dynamic = 'force-dynamic';
 
 export async function PATCH(req: NextRequest) {
+  let releaseReporting: (() => Promise<void>) | null = null;
   try {
     const auth = await getAuthContext(req);
     const perm = checkPermissions(auth);
@@ -58,6 +60,11 @@ export async function PATCH(req: NextRequest) {
       );
     }
 
+    if (endsTeamAssignment(status)) {
+      releaseReporting = await lockReportingChanges(db, orgId);
+      if (!releaseReporting) return NextResponse.json({ success: false, message: reportingBusyMessage }, { status: 409 });
+    }
+
     const updateFields: any = { updatedAt: new Date() };
     if (phone !== undefined) updateFields.phone = phone.trim();
     if (department !== undefined && department.trim()) updateFields.department = department.trim();
@@ -80,6 +87,10 @@ export async function PATCH(req: NextRequest) {
       { $set: userUpdates }
     );
 
+    if (endsTeamAssignment(updateFields.status)) {
+      await unassignDirectReports(db, orgId, emp.employeeId || employeeId);
+    }
+
     await logAuditEvent(req, 'UPDATE_TEAM_MEMBER', {
       employeeId: managerEmpId,
       details: {
@@ -100,6 +111,8 @@ export async function PATCH(req: NextRequest) {
       { success: false, message: 'Failed to update team member.' },
       { status: 500 }
     );
+  } finally {
+    await releaseReporting?.();
   }
 }
 

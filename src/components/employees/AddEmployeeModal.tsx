@@ -22,6 +22,8 @@ import {
   Plus,
 } from 'lucide-react';
 
+import { ReportingManagerSelect } from './ReportingManagerSelect';
+
 interface AddEmployeeModalProps {
   isOpen: boolean;
   onClose: () => void;
@@ -103,7 +105,7 @@ export const AddEmployeeModal: React.FC<AddEmployeeModalProps> = ({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [createdSuccess, setCreatedSuccess] = useState<{ email: string; employeeId: string } | null>(null);
   const [formData, setFormData] = useState({
-    employeeId: 'EMP101',
+    employeeId: 'Auto-generated',
     firstName: '',
     lastName: '',
     email: '',
@@ -118,7 +120,7 @@ export const AddEmployeeModal: React.FC<AddEmployeeModalProps> = ({
     country: 'India',
     department: effectiveDepartments[0] || 'Engineering & IT',
     designation: effectiveDesignations[0] || 'Senior Software Engineer',
-    manager: 'Rajesh K.',
+    manager: '',
     location: 'Mumbai Tech Hub',
     employmentType: 'Full-time' as EmploymentType,
     joiningDate: new Date().toISOString().split('T')[0],
@@ -154,7 +156,7 @@ export const AddEmployeeModal: React.FC<AddEmployeeModalProps> = ({
 
   const resetForm = useCallback(() => {
     setFormData({
-      employeeId: 'EMP101',
+      employeeId: 'Auto-generated',
       firstName: '',
       lastName: '',
       email: '',
@@ -169,7 +171,7 @@ export const AddEmployeeModal: React.FC<AddEmployeeModalProps> = ({
       country: 'India',
       department: effectiveDepartments[0] || 'Engineering & IT',
       designation: effectiveDesignations[0] || 'Senior Software Engineer',
-      manager: 'Rajesh K.',
+      manager: '',
       location: 'Mumbai Tech Hub',
       employmentType: 'Full-time' as EmploymentType,
       joiningDate: new Date().toISOString().split('T')[0],
@@ -225,23 +227,21 @@ export const AddEmployeeModal: React.FC<AddEmployeeModalProps> = ({
     };
   }, [isOpen, isSubmitting, handleClose]);
 
-  // Fetch server-side preview of next available Employee ID when modal opens
+  // Intern IDs are allocated from a separate sequence at registration.
+  const registeringIntern = formData.employmentType === 'Intern';
   useEffect(() => {
-    if (isOpen) {
-      fetch('/api/v1/employees/next-id')
-        .then((res) => res.json())
-        .then((data) => {
-          if (data.success && data.data?.employeeId) {
-            setFormData((prev) => ({
-              ...prev,
-              employeeId: data.data.employeeId,
-              department: prev.department || effectiveDepartments[0],
-            }));
-          }
-        })
-        .catch((err) => console.warn('Could not fetch next employee ID preview:', err));
-    }
-  }, [isOpen, effectiveDepartments]);
+    if (!isOpen || registeringIntern) return;
+    const controller = new AbortController();
+    fetch('/api/v1/employees/next-id', { signal: controller.signal })
+      .then(res => res.json())
+      .then(data => {
+        if (!controller.signal.aborted && data.success && data.data?.employeeId) {
+          setFormData(prev => ({ ...prev, employeeId: data.data.employeeId }));
+        }
+      })
+      .catch(err => { if (!controller.signal.aborted) console.warn('Could not fetch next employee ID preview:', err); });
+    return () => controller.abort();
+  }, [isOpen, registeringIntern]);
 
   if (!isOpen || !mounted) return null;
 
@@ -401,14 +401,17 @@ export const AddEmployeeModal: React.FC<AddEmployeeModalProps> = ({
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            employeeId: formData.employeeId === 'Auto-generated' ? '' : formData.employeeId,
+            employeeId: registeringIntern || formData.employeeId === 'Auto-generated' ? '' : formData.employeeId,
             firstName: formData.firstName,
             lastName: formData.lastName,
             email: formData.email,
             phone: formData.phone,
             department: formData.department,
             designation: formData.designation,
-            role: 'EMPLOYEE',
+            role: registeringIntern ? 'INTERN' : 'EMPLOYEE',
+            employmentType: formData.employmentType,
+            status: formData.status,
+            managerId: formData.manager,
             joiningDate: formData.joiningDate,
             location: formData.location,
             avatar: formData.avatar,
@@ -432,6 +435,7 @@ export const AddEmployeeModal: React.FC<AddEmployeeModalProps> = ({
       // 2. Save into store / local state
       const payload = {
         ...formData,
+        role: registeringIntern ? 'INTERN' : 'EMPLOYEE',
         employeeId: finalEmployeeId,
         profilePhoto: photoMeta || undefined,
       };
@@ -784,10 +788,10 @@ export const AddEmployeeModal: React.FC<AddEmployeeModalProps> = ({
                   type="text"
                   readOnly
                   disabled
-                  value={formData.employeeId}
+                  value={registeringIntern ? 'INT (auto-generated)' : formData.employeeId}
                   className="mt-1 w-full rounded-xl border border-slate-200 p-2.5 bg-slate-100 font-bold text-slate-600 cursor-not-allowed"
                 />
-                <p className="text-[10px] text-slate-400 mt-1">Assigned automatically on server (e.g. EMP101)</p>
+                <p className="text-[10px] text-slate-400 mt-1">{registeringIntern ? 'Intern ID and three-month internship dates are set on registration. Use Interns for custom dates.' : 'Assigned automatically on registration.'}</p>
               </div>
               <div>
                 <label className="font-bold text-slate-900">First Name *</label>
@@ -871,7 +875,16 @@ export const AddEmployeeModal: React.FC<AddEmployeeModalProps> = ({
                 <label className="font-bold text-slate-900">Employment Type</label>
                 <select
                   value={formData.employmentType}
-                  onChange={(e) => setFormData({ ...formData, employmentType: e.target.value as EmploymentType })}
+                  onChange={(e) => {
+                    const employmentType = e.target.value as EmploymentType;
+                    setFormData((prev) => ({
+                      ...prev,
+                      employmentType,
+                      designation: employmentType === 'Intern' && prev.designation === (effectiveDesignations[0] || 'Senior Software Engineer')
+                        ? 'Intern'
+                        : prev.designation,
+                    }));
+                  }}
                   className="mt-1 w-full rounded-xl border border-slate-200 p-2.5 bg-white focus:border-orange-500 focus:ring-1 focus:ring-orange-500 font-medium"
                 >
                   <option value="Full-time">Full-time</option>
@@ -893,13 +906,8 @@ export const AddEmployeeModal: React.FC<AddEmployeeModalProps> = ({
                 />
               </div>
               <div>
-                <label className="font-bold text-slate-900">Reporting Manager</label>
-                <input
-                  type="text"
-                  value={formData.manager}
-                  onChange={(e) => setFormData({ ...formData, manager: e.target.value })}
-                  className="mt-1 w-full rounded-xl border border-slate-200 p-2.5 focus:border-orange-500 focus:ring-1 focus:ring-orange-500 font-medium"
-                />
+                <ReportingManagerSelect value={formData.manager}
+                  onChange={manager => setFormData({ ...formData, manager })} />
               </div>
               <div>
                 <label className="font-bold text-slate-900">Initial Status</label>
@@ -909,7 +917,6 @@ export const AddEmployeeModal: React.FC<AddEmployeeModalProps> = ({
                   className="mt-1 w-full rounded-xl border border-slate-200 p-2.5 bg-white focus:border-orange-500 focus:ring-1 focus:ring-orange-500 font-medium"
                 >
                   <option value="Active">Active</option>
-                  <option value="Probation">Probation</option>
                 </select>
               </div>
             </div>

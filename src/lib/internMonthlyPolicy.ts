@@ -177,6 +177,25 @@ export function extensionDaysFor(portion: number, perDay: number): number {
   return Math.ceil(portion * perDay - 1e-9);
 }
 
+/** Estimate the change if all pending requests and this request are approved. */
+export function previewLeaveMonth(
+  month: string,
+  previous: { date: string; weight: number }[],
+  request: { startDate: string; endDate: string; durationType: string; durationDays: number },
+  rules: { leaveLimit: number; leaveExtensionDays: number },
+) {
+  const added = leaveDaysInMonth(request, month);
+  const total = (days: typeof previous) => {
+    const portions = overLimitPortions(days, rules.leaveLimit);
+    return [...portions.values()].reduce((sum, part) => sum + extensionDaysFor(part, rules.leaveExtensionDays), 0);
+  };
+  return {
+    month,
+    days: added.reduce((sum, day) => sum + day.weight, 0),
+    extensionDays: total([...previous, ...added]) - total(previous),
+  };
+}
+
 export function uniqueExtensionRecord(records: { date: string; recordId: string }[], date: string) {
   const ids = new Set(records.filter(record => record.date === date).map(record => record.recordId));
   return ids.size === 1 ? [...ids][0] : undefined;
@@ -316,6 +335,7 @@ export async function getInternMonthlyUsage(db: Db, organizationId: string, empl
 
   return {
     month,
+    countedDays: counted.flatMap(leave => leaveDaysInMonth(leave, month)),
     leaveApproved: sum(counted.filter(isApproved)),
     leavePending: sum(counted.filter((l: any) => !isApproved(l))),
     leaveLimit: INTERN_MONTHLY_LEAVE_LIMIT,

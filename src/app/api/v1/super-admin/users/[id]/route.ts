@@ -1,3 +1,4 @@
+import { lockReportingChanges, reportingBusyMessage, endsTeamAssignment, reportingLoopMessage, unassignDirectReports, wouldCreateReportingLoop } from '@/lib/reportingHierarchy';
 import { NextRequest, NextResponse } from 'next/server';
 import { connectToDatabase } from '@/lib/mongodb';
 import { getAuthContext, checkPermissions } from '@/lib/auth';
@@ -110,6 +111,7 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
 
 // PATCH /api/v1/super-admin/users/[id] - Update User & Employee Details (Super Admin Full Control)
 export async function PATCH(req: NextRequest, { params }: { params: { id: string } }) {
+  let releaseReporting: (() => Promise<void>) | null = null;
   try {
     const auth = await getAuthContext(req);
     const perm = checkPermissions(auth, ['SUPER_ADMIN']);
@@ -194,6 +196,27 @@ export async function PATCH(req: NextRequest, { params }: { params: { id: string
       actionType = 'USER_ROLE_CHANGED';
     }
 
+    const org = organizationId?.trim() || userDoc.organizationId;
+    const linkedId = userDoc.employeeId || (userDoc.email && (await db.collection('employees').findOne(
+      { organizationId: userDoc.organizationId, email: userDoc.email }, { projection: { employeeId: 1 } },
+    ))?.employeeId);
+    if (managerId !== undefined || endsTeamAssignment(status)) {
+      releaseReporting = await lockReportingChanges(db, org || 'org-default');
+      if (!releaseReporting) return NextResponse.json({ success: false, message: reportingBusyMessage }, { status: 409 });
+    }
+
+    if (managerId !== undefined) {
+      const nextManager = managerId.trim();
+      if (nextManager && nextManager === userDoc.email) {
+        return NextResponse.json({ success: false, message: reportingLoopMessage }, { status: 409 });
+      }
+      if (await wouldCreateReportingLoop(db, org, linkedId, nextManager)) {
+        return NextResponse.json({ success: false, message: reportingLoopMessage }, { status: 409 });
+      }
+      empUpdateFields.manager = empUpdateFields.managerId = empUpdateFields.reportingTo = nextManager;
+      userUpdateFields.managerId = userUpdateFields.reportingTo = nextManager;
+    }
+
     // Status
     if (status !== undefined) {
       const isDeactivating = ['INACTIVE', 'Inactive', 'Disabled', 'LOCKED', 'Locked', 'Suspended'].includes(status);
@@ -258,24 +281,6 @@ export async function PATCH(req: NextRequest, { params }: { params: { id: string
     }
     if (employmentType !== undefined) {
       empUpdateFields.employmentType = employmentType.trim();
-    }
-
-    // Manager validation
-    if (managerId !== undefined) {
-      const cleanMgr = managerId.trim();
-      if (cleanMgr) {
-        if (cleanMgr === userDoc.employeeId || cleanMgr === userDoc.email) {
-          return NextResponse.json(
-            { success: false, message: 'An employee cannot be assigned as their own reporting manager.' },
-            { status: 400 }
-          );
-        }
-        empUpdateFields.managerId = cleanMgr;
-        empUpdateFields.reportingTo = cleanMgr;
-      } else {
-        empUpdateFields.managerId = '';
-        empUpdateFields.reportingTo = '';
-      }
     }
 
     // Organization Assignment
@@ -351,9 +356,15 @@ export async function PATCH(req: NextRequest, { params }: { params: { id: string
 
     // Sync to employees collection
     await db.collection('employees').updateMany(
-      { $or: [{ email: userDoc.email }, { employeeId: userDoc.employeeId }] },
+      {
+        organizationId: userDoc.organizationId,
+        ...(linkedId ? { employeeId: linkedId } : { email: userDoc.email }),
+      },
       { $set: empUpdateFields }
     );
+    if (endsTeamAssignment(status)) {
+      await unassignDirectReports(db, userDoc.organizationId, linkedId);
+    }
 
     // 4. Log Audit Event
     await logAuditEvent(req, actionType, {
@@ -382,6 +393,8 @@ export async function PATCH(req: NextRequest, { params }: { params: { id: string
   } catch (error: any) {
     console.error('Error updating user:', error);
     return NextResponse.json({ success: false, message: error.message || 'Failed to update user profile' }, { status: 500 });
+  } finally {
+    await releaseReporting?.();
   }
 }
 

@@ -1,5 +1,6 @@
 'use client';
 
+import { PolicyNotice, useInternPolicies } from '@/components/interns/InternPolicyCard';
 import type { ReactNode } from 'react';
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -92,13 +93,6 @@ export function WfhStatusBadge({ record }: { record: any }) {
 /** Most days one advance request can cover (one request is created per day). */
 const MAX_RANGE_DAYS = 7;
 
-interface InternMonthUsage {
-  month: string;
-  wfhApproved: number;
-  wfhPending: number;
-  wfhLimit: number;
-  wfhExtensionDays: number;
-}
 
 /**
  * Ask for Work From Home a day (or more) in advance and see your requests.
@@ -114,9 +108,6 @@ export function WfhRequestsCard({ openKey = 0, renderWaiver }: { openKey?: numbe
   const [isSaving, setIsSaving] = useState(false);
   const [cancellingId, setCancellingId] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
-  const [internUsage, setInternUsage] = useState<Record<string, InternMonthUsage>>({});
-  const [isIntern, setIsIntern] = useState(false);
-  const [notIntern, setNotIntern] = useState(false);
   const sectionRef = useRef<HTMLElement | null>(null);
 
   const today = getISTDateString(new Date());
@@ -157,62 +148,30 @@ export function WfhRequestsCard({ openKey = 0, renderWaiver }: { openKey?: numbe
   const selectedDates = useMemo(() => datesInRange(date, tillDate), [date, tillDate]);
   const selectedMonths = useMemo(() => Array.from(new Set(selectedDates.map((d) => d.slice(0, 7)))), [selectedDates]);
 
-  // Interns: this month's free WFH days, so the warning shows before sending
-  useEffect(() => {
-    if (!showForm || notIntern) return;
-    const missing = selectedMonths.filter((m) => !internUsage[m]);
-    if (missing.length === 0) return;
-    let cancelled = false;
-    Promise.all(
-      missing.map((m) =>
-        fetch(`/api/v1/leave/intern-policy?month=${m}`, { cache: 'no-store' })
-          .then((r) => r.json().then((j) => (r.ok && j?.success ? j.data : null)))
-          .catch(() => null)
-      )
-    ).then((rows) => {
-      if (cancelled) return;
-      const next: Record<string, InternMonthUsage> = {};
-      rows.forEach((data, i) => {
-        if (!data) return;
-        if (data.isIntern) setIsIntern(true);
-        else setNotIntern(true);
-        if (data.isIntern && data.usage) {
-          next[missing[i]] = {
-            month: missing[i],
-            wfhApproved: Number(data.usage.wfhApproved) || 0,
-            wfhPending: Number(data.usage.wfhPending) || 0,
-            wfhLimit: Number(data.usage.wfhLimit) || 3,
-            wfhExtensionDays: Number(data.usage.wfhExtensionDays ?? data.rules?.wfhExtensionDays) || 2,
-          };
-        }
-      });
-      if (Object.keys(next).length) setInternUsage((prev) => ({ ...prev, ...next }));
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [showForm, notIntern, selectedMonths, internUsage]);
-
+  const monthly = useInternPolicies(showForm ? selectedMonths : []);
+  const policyPending = monthly.loading || monthly.failed;
   const internPreview = useMemo(() => {
-    if (!isIntern || selectedDates.length === 0) return null;
+    if (!monthly.policy?.isIntern || selectedDates.length === 0) return null;
     let overDays = 0;
     let extensionDays = 0;
     const lines: string[] = [];
     for (const m of selectedMonths) {
-      const u = internUsage[m];
-      if (!u) return null;
+      const policy = monthly.policies?.find(row => row.month === m);
+      const u = policy?.usage;
+      if (!u || !policy?.rules) return null;
       const used = u.wfhApproved + u.wfhPending;
       const asking = selectedDates.filter((d) => d.startsWith(m)).length;
       const over = Math.max(0, used + asking - u.wfhLimit) - Math.max(0, used - u.wfhLimit);
       overDays += over;
-      extensionDays += over * u.wfhExtensionDays;
+      extensionDays += over * policy.rules.wfhExtensionDays;
       const monthName = new Date(`${m}-01T00:00:00Z`).toLocaleDateString('en-IN', { month: 'long', year: 'numeric', timeZone: 'UTC' });
       lines.push(`${used} of ${u.wfhLimit} free WFH days used or requested in ${monthName}`);
     }
     return { overDays, extensionDays, lines };
-  }, [isIntern, selectedDates, selectedMonths, internUsage]);
+  }, [monthly.policy, monthly.policies, selectedDates, selectedMonths]);
 
   const submit = async () => {
+    if (policyPending) return;
     if (!date) return setNotice({ type: 'error', text: 'Choose a date.' });
     if (date < tomorrow) return setNotice({ type: 'error', text: 'Choose tomorrow or a later date. For today, choose Work From Home when you check in.' });
     if (tillDate && tillDate < date) return setNotice({ type: 'error', text: '"Till" date cannot be before the first date.' });
@@ -257,7 +216,7 @@ export function WfhRequestsCard({ openKey = 0, renderWaiver }: { openKey?: numbe
         setNotice({ type: 'error', text: failed.join(' ') || 'Could not send the request.' });
       }
       if (sent.length) {
-        setInternUsage({});
+        monthly.retry();
         load();
       }
     } finally {
@@ -276,7 +235,7 @@ export function WfhRequestsCard({ openKey = 0, renderWaiver }: { openKey?: numbe
       });
       const json = await res.json().catch(() => null);
       setNotice({ type: res.ok && json?.success ? 'success' : 'error', text: json?.message || 'Could not cancel the request.' });
-      setInternUsage({});
+      monthly.retry();
       load();
     } catch {
       setNotice({ type: 'error', text: 'Server connection error. Please try again.' });
@@ -380,6 +339,7 @@ export function WfhRequestsCard({ openKey = 0, renderWaiver }: { openKey?: numbe
             For today, choose Work From Home in the Check In popup instead.
           </p>
 
+          <PolicyNotice state={monthly} />
           {internPreview && (
             <div
               className={`flex items-start gap-2 rounded-lg p-2.5 text-[11px] font-semibold ${
@@ -412,7 +372,7 @@ export function WfhRequestsCard({ openKey = 0, renderWaiver }: { openKey?: numbe
             <button
               type="button"
               onClick={submit}
-              disabled={isSaving}
+              disabled={isSaving || policyPending}
               className="flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 font-bold text-white hover:bg-blue-700 disabled:opacity-60 cursor-pointer"
             >
               {isSaving && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}

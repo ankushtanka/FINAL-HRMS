@@ -2,6 +2,7 @@
 
 export type EmploymentStatus =
   | 'Active'
+  | 'Inactive'
   | 'Probation'
   | 'On Leave'
   | 'Suspended'
@@ -47,6 +48,7 @@ export interface Employee {
   // Employment
   department: string;
   designation: string;
+  role?: string;
   manager: string;
   location: string;
   employmentType: EmploymentType;

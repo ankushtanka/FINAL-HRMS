@@ -1,13 +1,14 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import { CalendarClock, ChevronDown, ChevronUp, GraduationCap, Home, Loader2 } from 'lucide-react';
+import { CalendarClock, ChevronDown, ChevronUp, GraduationCap, Home } from 'lucide-react';
 
 export interface InternPolicyData {
   isIntern: boolean;
   employeeId?: string;
   month?: string;
   usage?: {
+    countedDays: Array<{ date: string; weight: number }>;
     leaveApproved: number;
     leavePending: number;
     leaveLimit: number;
@@ -36,16 +37,52 @@ export interface InternPolicyData {
   };
 }
 
-/** Loads the signed-in intern's monthly usage, internship dates and extension history. */
-export async function fetchInternPolicy(employeeId?: string): Promise<InternPolicyData | null> {
-  try {
-    const qs = employeeId ? `?employeeId=${encodeURIComponent(employeeId)}` : '';
-    const res = await fetch(`/api/v1/leave/intern-policy${qs}`, { cache: 'no-store' });
-    const json = await res.json().catch(() => null);
-    return res.ok && json?.success ? (json.data as InternPolicyData) : null;
-  } catch {
-    return null;
+async function loadPolicy(month: string, signal: AbortSignal): Promise<InternPolicyData> {
+  const query = month ? '?month=' + encodeURIComponent(month) : '';
+  const res = await fetch('/api/v1/leave/intern-policy' + query, { cache: 'no-store', signal });
+  const json = await res.json();
+  const data = json?.data;
+  if (!res.ok || !json.success || typeof data?.isIntern !== 'boolean' ||
+      (data.isIntern && (!data.rules || !Array.isArray(data.usage?.countedDays) ||
+        !data.leaveTypes?.length || (month && data.month !== month)))) {
+    throw new Error('Unable to load policy');
   }
+  return data;
+}
+
+/** Default to the current month. Ignore stale responses after a date change or retry. */
+export function useInternPolicies(months: string[] = ['']) {
+  const [version, setVersion] = useState(0);
+  const key = JSON.stringify([version, months]);
+  const [result, setResult] = useState<{ key: string; data: InternPolicyData[] | null }>();
+  useEffect(() => {
+    const controller = new AbortController();
+    const requested: string[] = JSON.parse(key)[1];
+    Promise.all(requested.map(month => loadPolicy(month, controller.signal)))
+      .then(data => { if (!controller.signal.aborted) setResult({ key, data }); })
+      .catch(() => { if (!controller.signal.aborted) setResult({ key, data: null }); });
+    return () => controller.abort();
+  }, [key]);
+
+  const current = result?.key === key ? result.data : undefined;
+  return {
+    policies: current,
+    policy: current?.[0],
+    loading: months.length > 0 && current === undefined,
+    failed: current === null,
+    retry: () => setVersion(n => n + 1),
+  };
+}
+
+export function PolicyNotice({ state }: { state: ReturnType<typeof useInternPolicies> }) {
+  if (state.loading) return <p role="status" className="text-xs text-slate-500">Checking leave and WFH rules...</p>;
+  if (!state.failed) return null;
+  return (
+    <div role="alert" className="rounded-xl bg-amber-50 p-3 text-xs text-amber-900">
+      Could not load the applicable leave and WFH rules.{' '}
+      <button type="button" className="font-bold underline" onClick={state.retry}>Retry</button>
+    </div>
+  );
 }
 
 function prettyDate(iso?: string | null): string {
@@ -76,36 +113,8 @@ function UsageBar({ used, pending, limit, color }: { used: number; pending: numb
  * Intern-only card: this month's leave and WFH days against the free limits, the internship end date
  * and why it was extended. Renders nothing for regular employees.
  */
-export function InternPolicyCard({ policy: given, className = '' }: { policy?: InternPolicyData | null; className?: string }) {
-  const [policy, setPolicy] = useState<InternPolicyData | null>(given ?? null);
-  const [isLoading, setIsLoading] = useState(given === undefined);
+export function InternPolicyCard({ policy, className = '' }: { policy?: InternPolicyData | null; className?: string }) {
   const [showHistory, setShowHistory] = useState(false);
-
-  useEffect(() => {
-    if (given !== undefined) {
-      setPolicy(given);
-      setIsLoading(false);
-      return;
-    }
-    let cancelled = false;
-    fetchInternPolicy().then((data) => {
-      if (!cancelled) {
-        setPolicy(data);
-        setIsLoading(false);
-      }
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [given]);
-
-  if (isLoading) {
-    return (
-      <div className={`flex items-center gap-2 rounded-2xl border border-slate-200 bg-white p-4 text-xs text-slate-500 ${className}`}>
-        <Loader2 className="h-4 w-4 animate-spin text-orange-500" aria-hidden="true" /> Loading internship rules…
-      </div>
-    );
-  }
   if (!policy?.isIntern || !policy.usage || !policy.rules) return null;
 
   const { usage, rules, internship } = policy;

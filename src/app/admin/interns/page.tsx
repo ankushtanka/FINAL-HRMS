@@ -1,5 +1,6 @@
 'use client';
 
+import { isReportingManager } from '@/lib/reportingManager';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
@@ -174,9 +175,16 @@ export default function InternsPage() {
   // Everyone else in the organization: used for mentor names and the mentor dropdown
   const fetchStaff = useCallback(async () => {
     try {
-      const res = await fetch('/api/v1/employees?limit=500');
-      const json = await res.json().catch(() => null);
-      if (res.ok && json?.success && Array.isArray(json.data)) setStaff(json.data);
+      const records = [];
+      let pages = 1;
+      for (let page = 1; page <= pages; page++) {
+        const res = await fetch(`/api/v1/employees?limit=500&page=${page}`);
+        const json = await res.json();
+        if (!res.ok || !json.success) return;
+        records.push(...json.data);
+        pages = json.pagination?.totalPages || 1;
+      }
+      setStaff(records);
     } catch {
       /* mentor list is optional */
     }
@@ -210,8 +218,7 @@ export default function InternsPage() {
   const mentors: MentorOption[] = useMemo(
     () =>
       staff
-        .filter((e) => e.employeeId && !isInternRecord(e))
-        .filter((e) => !['resigned', 'terminated', 'former employee', 'absconded'].includes(String(e.status || '').toLowerCase()))
+        .filter(isReportingManager)
         .map((e) => ({ employeeId: String(e.employeeId), name: fullName(e), designation: e.designation }))
         .sort((a, b) => a.name.localeCompare(b.name)),
     [staff]

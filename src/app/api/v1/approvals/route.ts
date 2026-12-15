@@ -1,3 +1,4 @@
+import { lockReportingChanges, reportingBusyMessage, unassignDirectReports } from '@/lib/reportingHierarchy';
 import { NextRequest, NextResponse } from 'next/server';
 import { connectToDatabase } from '@/lib/mongodb';
 import { getAuthContext, checkPermissions } from '@/lib/auth';
@@ -172,10 +173,10 @@ export async function GET(req: NextRequest) {
       let requestType: ApprovalType = 'PROFILE_CHANGE';
       const rawType = (doc.requestType || doc.category || '').toString().toLowerCase();
 
-      if (rawType.includes('asset') || rawType.includes('it')) {
-        requestType = 'ASSET_REQUEST';
-      } else if (rawType.includes('resign') || rawType.includes('exit')) {
+      if (rawType.includes('resign') || rawType.includes('exit')) {
         requestType = 'RESIGNATION';
+      } else if (rawType.includes('asset') || rawType.includes('it')) {
+        requestType = 'ASSET_REQUEST';
       } else if (rawType.includes('profile') || rawType.includes('correction')) {
         requestType = 'PROFILE_CHANGE';
       }
@@ -461,6 +462,7 @@ export async function GET(req: NextRequest) {
 
 // POST /api/v1/approvals - Process Approve / Reject action on target request
 export async function POST(req: NextRequest) {
+  let releaseReporting: (() => Promise<void>) | null = null;
   try {
     const auth = await getAuthContext(req);
     const perm = checkPermissions(auth, ['SUPER_ADMIN', 'ADMIN', 'HR', 'MANAGER']);
@@ -798,6 +800,11 @@ export async function POST(req: NextRequest) {
       });
     }
 
+    if (requestType === 'RESIGNATION' && normalizedAction === 'APPROVE') {
+      releaseReporting = await lockReportingChanges(db, orgId);
+      if (!releaseReporting) return NextResponse.json({ success: false, message: reportingBusyMessage }, { status: 409 });
+    }
+
     // 3. HR REQUESTS (PROFILE CHANGE, ASSET REQUEST, RESIGNATION)
     const updateRes = await db.collection('hr_requests').updateOne(
       { _id: targetDoc._id, organizationId: orgId },
@@ -832,6 +839,7 @@ export async function POST(req: NextRequest) {
         { organizationId: orgId, employeeId: targetDoc.employeeId },
         { $set: { status: 'Resigned', updatedAt: now.toISOString() } }
       );
+      await unassignDirectReports(db, orgId, targetDoc.employeeId);
     }
 
     await createNotification({
@@ -863,5 +871,7 @@ export async function POST(req: NextRequest) {
       { success: false, message: error.message || 'Failed to process approval action.' },
       { status: 500 }
     );
+  } finally {
+    await releaseReporting?.();
   }
 }

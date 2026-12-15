@@ -1,3 +1,4 @@
+import { lockReportingChanges, reportingBusyMessage, endsTeamAssignment, reportingLoopMessage, unassignDirectReports, wouldCreateReportingLoop } from '@/lib/reportingHierarchy';
 import { NextRequest, NextResponse } from 'next/server';
 import { connectToDatabase } from '@/lib/mongodb';
 import { getAuthContext, checkPermissions } from '@/lib/auth';
@@ -414,6 +415,7 @@ export async function GET(req: NextRequest) {
 
 // PATCH /api/v1/super-admin/employees - Update employee profile (safe fields only)
 export async function PATCH(req: NextRequest) {
+  let releaseReporting: (() => Promise<void>) | null = null;
   try {
     const auth = await getAuthContext(req);
     const perm = checkPermissions(auth, ['SUPER_ADMIN']);
@@ -437,6 +439,11 @@ export async function PATCH(req: NextRequest) {
       return NextResponse.json({ success: false, message: 'Employee record not found.' }, { status: 404 });
     }
 
+    if (managerId !== undefined || endsTeamAssignment(status)) {
+      releaseReporting = await lockReportingChanges(db, organizationId?.trim() || existingEmp.organizationId || 'org-default');
+      if (!releaseReporting) return NextResponse.json({ success: false, message: reportingBusyMessage }, { status: 409 });
+    }
+
     const updateFields: any = {
       updatedAt: new Date(),
     };
@@ -452,9 +459,20 @@ export async function PATCH(req: NextRequest) {
     if (location !== undefined) updateFields.location = location.trim();
     if (employmentType !== undefined) updateFields.employmentType = employmentType.trim();
     if (status !== undefined) updateFields.status = status.trim();
-    if (managerId !== undefined) updateFields.managerId = managerId.trim();
+    if (managerId !== undefined) {
+      const nextManager = managerId.trim();
+      const org = updateFields.organizationId || existingEmp.organizationId;
+      if (await wouldCreateReportingLoop(db, org, existingEmp.employeeId, nextManager)) {
+        return NextResponse.json({ success: false, message: reportingLoopMessage }, { status: 409 });
+      }
+      updateFields.managerId = updateFields.reportingTo = updateFields.manager = nextManager;
+    }
 
     await db.collection('employees').updateOne({ _id: empObjId }, { $set: updateFields });
+
+    if (endsTeamAssignment(updateFields.status)) {
+      await unassignDirectReports(db, existingEmp.organizationId, existingEmp.employeeId);
+    }
 
     // Also update associated user document (name, department, designation, status, role) if user exists
     const userEmail = existingEmp.email?.toLowerCase();
@@ -467,9 +485,12 @@ export async function PATCH(req: NextRequest) {
       }
       if (department) userUpdateFields.department = department;
       if (designation) userUpdateFields.designation = designation;
+      if (managerId !== undefined) {
+        userUpdateFields.managerId = userUpdateFields.reportingTo = updateFields.managerId;
+      }
       if (body.role) userUpdateFields.role = body.role.toUpperCase();
       if (status) {
-        const isDeactivated = ['Inactive', 'INACTIVE', 'Disabled', 'Terminated', 'Suspended'].includes(status);
+        const isDeactivated = endsTeamAssignment(updateFields.status);
         userUpdateFields.status = isDeactivated ? 'INACTIVE' : 'ACTIVE';
         if (isDeactivated) {
           await db.collection('user_sessions').deleteMany({
@@ -502,11 +523,14 @@ export async function PATCH(req: NextRequest) {
   } catch (error: any) {
     console.error('Error updating employee profile:', error);
     return NextResponse.json({ success: false, message: error.message || 'Failed to update employee profile' }, { status: 500 });
+  } finally {
+    await releaseReporting?.();
   }
 }
 
 // POST /api/v1/super-admin/employees - Create employee profile and user account (Super Admin Only)
 export async function POST(req: NextRequest) {
+  let releaseReporting: (() => Promise<void>) | null = null;
   try {
     const auth = await getAuthContext(req);
     const perm = checkPermissions(auth, ['SUPER_ADMIN']);
@@ -578,6 +602,11 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ success: false, message: `Employee ID "${employeeId}" already exists.` }, { status: 409 });
     }
 
+    if (managerId) {
+      releaseReporting = await lockReportingChanges(db, orgId);
+      if (!releaseReporting) return NextResponse.json({ success: false, message: reportingBusyMessage }, { status: 409 });
+    }
+
     // 3. Validate Manager
     let validatedManagerId = '';
     if (managerId && managerId.trim()) {
@@ -594,6 +623,9 @@ export async function POST(req: NextRequest) {
       });
       if (mgr) {
         validatedManagerId = mgr.employeeId || cleanMgr;
+        if (await wouldCreateReportingLoop(db, orgId, employeeId, validatedManagerId)) {
+          return NextResponse.json({ success: false, message: reportingLoopMessage }, { status: 409 });
+        }
       }
     }
 
@@ -653,6 +685,9 @@ export async function POST(req: NextRequest) {
       { upsert: true }
     );
 
+    await releaseReporting?.();
+    releaseReporting = null;
+
     // 6. Generate 6-digit OTP for invitation completion
     const rawOtp = generateNumericOTP(6);
     const otpHash = hashToken(rawOtp);
@@ -707,6 +742,8 @@ export async function POST(req: NextRequest) {
   } catch (error: any) {
     console.error('Error creating employee in Super Admin:', error);
     return NextResponse.json({ success: false, message: error.message || 'Failed to create employee profile.' }, { status: 500 });
+  } finally {
+    await releaseReporting?.();
   }
 }
 

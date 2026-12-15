@@ -99,7 +99,8 @@ export default function EmployeesPage() {
             country: emp.country || 'India',
             department: emp.department || 'General',
             designation: emp.designation || 'Staff',
-            manager: emp.manager || emp.managerId || emp.reportingTo || '',
+            role: String(emp.role || 'EMPLOYEE').toUpperCase(),
+            manager: emp.managerId ?? emp.reportingTo ?? emp.manager ?? '',
             location: emp.location || 'Headquarters',
             employmentType: (emp.employmentType || 'Full-time') as EmploymentType,
             joiningDate: emp.joiningDate ? String(emp.joiningDate).split('T')[0] : '',
@@ -438,6 +439,7 @@ export default function EmployeesPage() {
             <option value="All">All Status</option>
             <option value="Active">Active</option>
             <option value="Probation">Probation</option>
+            <option value="Inactive">Inactive</option>
             <option value="Resigned">Resigned</option>
             <option value="Terminated">Terminated</option>
             <option value="Intern">Intern</option>
@@ -830,7 +832,9 @@ export default function EmployeesPage() {
             {isDeleteBlocked ? (
               <div className="space-y-3 pt-2 border-t">
                 <p className="text-[11px] text-slate-500 font-medium">
-                  Choose how you want to proceed with this employee record:
+                  {deleteConfirmEmp.role === 'MANAGER'
+                    ? 'Deactivating this manager will unassign all direct reports, including interns.'
+                    : 'Choose how to proceed with this employee record.'}
                 </p>
                 <div className="flex flex-col sm:flex-row items-center justify-end gap-2">
                   <button

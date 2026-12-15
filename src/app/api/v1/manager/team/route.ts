@@ -40,11 +40,14 @@ export async function GET(req: NextRequest) {
     const managerEmpId = auth.employeeId || auth.userId;
     let baseTeamQuery: any = { organizationId: orgId };
 
-    if (auth.role === 'MANAGER' && managerEmpId) {
+    if (auth.role === 'MANAGER') {
+      if (!managerEmpId) {
+        return NextResponse.json({ success: false, message: 'Manager identity is missing.' }, { status: 403 });
+      }
+      baseTeamQuery.employeeId = { $ne: managerEmpId };
       baseTeamQuery.$or = [
         { managerId: managerEmpId },
         { reportingTo: managerEmpId },
-        { employeeId: managerEmpId },
       ];
     }
 

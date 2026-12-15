@@ -30,7 +30,7 @@ import {
 import { openCheckInDialog } from '@/components/attendance/checkInDialog';
 import { WfhRequestsCard } from '@/components/attendance/WfhWidgets';
 import { AttendanceHistory } from '@/components/attendance/AttendanceHistory';
-import { InternPolicyCard, fetchInternPolicy } from '@/components/interns/InternPolicyCard';
+import { InternPolicyCard, PolicyNotice, useInternPolicies } from '@/components/interns/InternPolicyCard';
 import { TodaysTasksCard } from '@/components/attendance/TodaysTasksCard';
 import { MyWorkLog } from '@/components/attendance/MyWorkLog';
 import { EmployeeTrackingPanel } from '@/components/tracking/EmployeeTrackingPanel';
@@ -78,12 +78,12 @@ export default function EmployeeAttendancePage() {
   const [isError, setIsError] = useState(false);
   const [isClocking, setIsClocking] = useState(false);
   const [clockOutOpen, setClockOutOpen] = useState(false);
-  const [isIntern, setIsIntern] = useState(false);
+  const policyState = useInternPolicies();
+  const isIntern = policyState.policy?.isIntern === true;
   const [editingLog, setEditingLog] = useState(false);
   const [logRefresh, setLogRefresh] = useState(0);
   const [nowTick, setNowTick] = useState(() => Date.now());
 
-  useEffect(() => { fetchInternPolicy().then((p) => setIsIntern(Boolean(p?.isIntern))); }, []);
 
   // Filters
   const [filterMonth, setFilterMonth] = useState('');
@@ -429,7 +429,8 @@ export default function EmployeeAttendancePage() {
               <EmployeeTrackingPanel checkedIn={isCheckedIn} />
               
                                     <WfhRequestsCard />
-              <InternPolicyCard />
+              <PolicyNotice state={policyState} />
+              <InternPolicyCard policy={policyState.policy} />
               {isIntern && <TodaysTasksCard refreshKey={logRefresh} />}
 
               {/* Monthly Summary Cards */}

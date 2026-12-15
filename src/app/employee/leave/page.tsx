@@ -1,7 +1,7 @@
 'use client';
 import { Portal } from '@/components/modals/Portal';
-import { requiredProofFor, proofMessage, countsTowardInternLimit, extensionDaysFor } from '@/lib/internMonthlyPolicy';
-import { InternPolicyCard, fetchInternPolicy, type InternPolicyData } from '@/components/interns/InternPolicyCard';
+import { requiredProofFor, proofMessage, countsTowardInternLimit, monthsInRange, previewLeaveMonth } from '@/lib/internMonthlyPolicy';
+import { InternPolicyCard, PolicyNotice, useInternPolicies } from '@/components/interns/InternPolicyCard';
 import { ExtensionWaiverRecord, useExtensionWaivers } from '@/components/interns/ExtensionWaivers';
 import { WfhRequestsCard } from '@/components/attendance/WfhWidgets';
 
@@ -113,8 +113,8 @@ export default function EmployeeLeavePage() {
   const [balances, setBalances] = useState<Record<string, LeaveBalanceCategory>>({});
   const [leaveTypes, setLeaveTypes] = useState<LeaveTypeOption[]>(DEFAULT_LEAVE_TYPES);
   const [myRequests, setMyRequests] = useState<PersonalLeaveItem[]>([]);
-  // Interns: monthly limit, intern leave types and internship dates (null for regular employees)
-  const [internPolicy, setInternPolicy] = useState<InternPolicyData | null>(null);
+  const policyState = useInternPolicies();
+  const internPolicy = policyState.policy;
   const isIntern = internPolicy?.isIntern === true;
   const waivers = useExtensionWaivers(isIntern);
   const leaveWaiverSummary = (recordId?: string) => {
@@ -199,18 +199,21 @@ export default function EmployeeLeavePage() {
   const proofKindFor = useCallback((type: string) => (isIntern ? requiredProofFor(type) : null), [isIntern]);
   const selectedProofKind = proofKindFor(selectedLeaveType);
 
-  // Intern: how much of this request goes over the free leave days of the month (from the server's usage)
-  const internOverPreview = useMemo(() => {
-    if (!isIntern || !internPolicy?.usage || !internPolicy.rules || !calculatedDurationDetails?.isValid || !startDate) return null;
-    if (!countsTowardInternLimit(selectedLeaveType)) return null;
-    if (startDate.slice(0, 7) !== internPolicy.month) return null;
-    const already = internPolicy.usage.leaveApproved + internPolicy.usage.leavePending;
-    const adding = calculatedDurationDetails.durationDays;
-    const limit = internPolicy.rules.leaveLimit;
-    const over = Math.max(0, already + adding - limit) - Math.max(0, already - limit);
-    if (over <= 0) return { over: 0, extensionDays: 0, free: Math.max(0, limit - already) };
-    return { over, extensionDays: extensionDaysFor(over, internPolicy.rules.leaveExtensionDays), free: Math.max(0, limit - already) };
-  }, [isIntern, internPolicy, calculatedDurationDetails, startDate, selectedLeaveType]);
+  const lastDay = durationType === 'FULL_DAY' ? endDate : startDate;
+  const previewMonths = useMemo(() =>
+    isApplyModalOpen && isIntern && countsTowardInternLimit(selectedLeaveType) &&
+    calculatedDurationDetails?.isValid && startDate && lastDay
+      ? monthsInRange(startDate, lastDay) : [],
+    [isApplyModalOpen, isIntern, selectedLeaveType, calculatedDurationDetails, startDate, lastDay]);
+  const monthly = useInternPolicies(previewMonths);
+  const preview = (monthly.policies ?? []).flatMap(policy => {
+    if (!policy.usage || !policy.month || !policy.rules || !calculatedDurationDetails) return [];
+    return [previewLeaveMonth(policy.month, policy.usage.countedDays, {
+      startDate, endDate: lastDay, durationType, durationDays: calculatedDurationDetails.durationDays,
+    }, policy.rules)];
+  }).filter(row => row.days > 0);
+  const extensionDays = preview.reduce((total, row) => total + row.extensionDays, 0);
+  const policyPending = !internPolicy || monthly.loading || monthly.failed;
 
   const fetchData = useCallback(async () => {
     setIsLoading(true);
@@ -226,13 +229,11 @@ export default function EmployeeLeavePage() {
       params.append('limit', String(pageSize));
       params.append('mine', 'true');
 
-      const [balRes, typesRes, requestsRes, policy] = await Promise.all([
+      const [balRes, typesRes, requestsRes] = await Promise.all([
         fetch('/api/v1/leave/balances').catch(() => null),
         fetch('/api/v1/leave/types').catch(() => null),
         fetch(`/api/v1/leave?${params.toString()}`).catch(() => null),
-        fetchInternPolicy(),
       ]);
-      setInternPolicy(policy);
 
       if (balRes && balRes.ok) {
                 const balData = await balRes.json();
@@ -337,6 +338,7 @@ export default function EmployeeLeavePage() {
   // Submit Leave Request
   const handleSubmitLeave = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (policyPending) return;
     if (!selectedLeaveType || !startDate) {
       showToast('Please fill all required fields.', 'error');
       return;
@@ -393,6 +395,7 @@ export default function EmployeeLeavePage() {
         setUploadedFileId(null);
         setUploadedFileName(null);
         setAttachmentFile(null);
+        policyState.retry();
         fetchData();
       } else {
         showToast(data.message || 'Unable to submit leave request.', 'error');
@@ -420,6 +423,7 @@ export default function EmployeeLeavePage() {
         showToast('Leave request cancelled successfully.');
         setCancelModalOpen(false);
         setRequestToCancel(null);
+        policyState.retry();
         await Promise.all([fetchData(), waivers.refresh()]);
       } else {
         showToast(data.message || 'Unable to cancel the request.', 'error');
@@ -486,7 +490,7 @@ export default function EmployeeLeavePage() {
             </div>
             <div className="flex items-center gap-2">
               <button
-                onClick={() => { void fetchData(); void waivers.refresh(); }}
+                onClick={() => { policyState.retry(); void fetchData(); void waivers.refresh(); }}
                 disabled={isLoading}
                 className="inline-flex items-center gap-2 rounded-xl border border-[#F0E4D6] bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 shadow-2xs hover:bg-slate-50 disabled:opacity-50 transition-all cursor-pointer"
               >
@@ -501,6 +505,7 @@ export default function EmployeeLeavePage() {
                 <span>Request WFH</span>
               </button>
               <button
+                disabled={!internPolicy}
                 onClick={() => {
                   setStartDate('');
                   setEndDate('');
@@ -516,6 +521,7 @@ export default function EmployeeLeavePage() {
             </div>
           </div>
 
+          <PolicyNotice state={policyState} />
           {/* Global Error Alert */}
           {isError && (
             <div className="rounded-xl border border-rose-200 bg-rose-50/70 p-4 text-xs text-rose-800 flex items-center justify-between">
@@ -524,7 +530,7 @@ export default function EmployeeLeavePage() {
                 <span>Unable to load leave information. Please check your connection.</span>
               </div>
               <button
-                onClick={() => { void fetchData(); void waivers.refresh(); }}
+                onClick={() => { policyState.retry(); void fetchData(); void waivers.refresh(); }}
                 className="rounded-xl bg-rose-600 px-3 py-1.5 font-bold text-white shadow-xs hover:bg-rose-700 transition-all cursor-pointer"
               >
                 Retry
@@ -551,7 +557,7 @@ export default function EmployeeLeavePage() {
               <WfhRequestsCard openKey={wfhOpenKey} renderWaiver={id => renderWaiver('wfh', id)} />
 
               {/* Leave Balance Cards */}
-              <div className={`space-y-3 ${isIntern ? 'hidden' : ''}`}>
+              <div className={`space-y-3 ${!internPolicy || isIntern ? 'hidden' : ''}`}>
                 <h2 className="text-xs font-bold uppercase tracking-wider text-slate-400">Leave Balance Summary</h2>                {balanceEntries.length === 0 ? (
                   <div className="rounded-xl border border-dashed border-[#F0E4D6] bg-white p-6 text-center text-xs text-slate-400">
                     No leave balance available.
@@ -798,7 +804,7 @@ export default function EmployeeLeavePage() {
                               : 'Available'}
                           </span>
                         )}
-                        {isIntern && internPolicy?.usage && (
+                        {isIntern && internPolicy?.usage && !startDate && (
                           <span className="text-[10px] font-bold text-orange-700 bg-orange-50 border border-orange-200/80 px-2 py-0.5 rounded-full">
                             {Math.max(0, internPolicy.usage.leaveLimit - internPolicy.usage.leaveApproved - internPolicy.usage.leavePending)} free day(s) left this month
                           </span>
@@ -1232,24 +1238,24 @@ export default function EmployeeLeavePage() {
                     })()}
 
                     {/* Intern Policy Reminder (interns only, with this month's real usage) */}
-                    {isIntern && internPolicy?.rules && (
-                      <div
-                        className={`rounded-xl border px-3 py-2 text-[11px] ${
-                          internOverPreview && internOverPreview.over > 0
-                            ? 'border-rose-200 bg-rose-50 text-rose-800'
-                            : 'border-slate-200/80 bg-slate-50 text-slate-600'
-                        }`}
-                      >
-                        {internOverPreview && internOverPreview.over > 0 ? (
-                          <span>
-                            <b>Over the monthly limit:</b> {internOverPreview.over} day(s) of this leave are over your {internPolicy.rules.leaveLimit} free days.
-                            If approved, your internship will be extended by {internOverPreview.extensionDays} days.
-                          </span>
+                    <PolicyNotice state={monthly} />
+                    {isIntern && internPolicy?.rules && !monthly.failed && !monthly.loading && (
+                      <div role="status" className={`rounded-xl p-3 text-xs leading-relaxed ${extensionDays > 0 ? 'bg-amber-50 text-amber-900' : 'bg-blue-50 text-blue-900'}`}>
+                        {!countsTowardInternLimit(selectedLeaveType) ? (
+                          <span>Exam leave does not count towards your monthly limit.</span>
+                        ) : preview.length ? (
+                          <>
+                            <b>Estimated internship extension: {extensionDays} day(s)</b>
+                            {preview.map(row => (
+                              <div key={row.month}>
+                                {new Date(row.month + '-01T00:00:00Z').toLocaleDateString('en-IN', { month: 'long', year: 'numeric', timeZone: 'UTC' })}
+                                {' - '}{row.days} leave day(s) requested, +{row.extensionDays} extension day(s)
+                              </div>
+                            ))}
+                            <p>Assumes all pending requests are approved. Sundays are excluded.</p>
+                          </>
                         ) : (
-                          <span>
-                            <b>Intern rules:</b> {internPolicy.rules.leaveLimit} leave days a month are free (Sundays not counted). Each extra day adds{' '}
-                            {internPolicy.rules.leaveExtensionDays} days to the internship.
-                          </span>
+                          <span>{internPolicy.rules.leaveLimit} free leave days per month. Each extra full day adds {internPolicy.rules.leaveExtensionDays} days to your internship. Sundays are excluded.</span>
                         )}
                       </div>
                     )}
@@ -1265,7 +1271,7 @@ export default function EmployeeLeavePage() {
                       <button
                         type="submit"
                         disabled={
-                          isSubmitting ||
+                          isSubmitting || policyPending ||
                           isUploading ||
                           !calculatedDurationDetails?.isValid ||
                           Boolean(selectedProofKind && !uploadedFileId)

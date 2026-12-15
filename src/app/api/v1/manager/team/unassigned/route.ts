@@ -1,3 +1,4 @@
+import { reportingLine } from '@/lib/reportingHierarchy';
 import { NextRequest, NextResponse } from 'next/server';
 import { connectToDatabase } from '@/lib/mongodb';
 import { getAuthContext, checkPermissions } from '@/lib/auth';
@@ -26,10 +27,11 @@ export async function GET(req: NextRequest) {
     const orgId = auth.organizationId;
     const managerEmpId = auth.employeeId || auth.userId;
 
-    // Exclude the manager themselves and employees already assigned to this manager
+    // A manager cannot add anyone above them in the reporting chain.
+    const excluded = await reportingLine(db, orgId, managerEmpId);
     const query: any = {
       organizationId: orgId,
-      employeeId: { $ne: managerEmpId },
+      employeeId: { $nin: [...excluded] },
       managerId: { $ne: managerEmpId },
       reportingTo: { $ne: managerEmpId },
     };

@@ -1,3 +1,4 @@
+import { lockReportingChanges, reportingBusyMessage, endsTeamAssignment, reportingLine, reportingLoopMessage } from '@/lib/reportingHierarchy';
 import { NextRequest, NextResponse } from 'next/server';
 import { connectToDatabase } from '@/lib/mongodb';
 import { getAuthContext, checkPermissions } from '@/lib/auth';
@@ -6,6 +7,7 @@ import { logAuditEvent } from '@/lib/audit';
 export const dynamic = 'force-dynamic';
 
 export async function POST(req: NextRequest) {
+  let releaseReporting: (() => Promise<void>) | null = null;
   try {
     const auth = await getAuthContext(req);
     const perm = checkPermissions(auth);
@@ -30,7 +32,7 @@ export async function POST(req: NextRequest) {
       targetEmpIds.push(employeeId);
     }
 
-    if (targetEmpIds.length === 0) {
+    if (!targetEmpIds.length || targetEmpIds.some(id => typeof id !== 'string' || !id.trim())) {
       return NextResponse.json(
         { success: false, message: 'At least one employeeId is required.' },
         { status: 400 }
@@ -41,33 +43,35 @@ export async function POST(req: NextRequest) {
     const orgId = auth.organizationId;
     const managerEmpId = auth.employeeId || auth.userId;
 
-    // Prevent manager from assigning themselves
-    const filteredTargetIds = targetEmpIds.filter((id) => id !== managerEmpId);
-    if (filteredTargetIds.length === 0) {
-      return NextResponse.json(
-        { success: false, message: 'Cannot assign yourself to your own team.' },
-        { status: 400 }
-      );
+    releaseReporting = await lockReportingChanges(db, orgId);
+    if (!releaseReporting) return NextResponse.json({ success: false, message: reportingBusyMessage }, { status: 409 });
+
+    const manager = await db.collection('employees').findOne(
+      { organizationId: orgId, employeeId: managerEmpId },
+      { projection: { status: 1, employmentStatus: 1 } },
+    );
+    if (endsTeamAssignment(manager?.status || manager?.employmentStatus)) {
+      return NextResponse.json({ success: false, message: 'Inactive managers cannot add team members.' }, { status: 409 });
+    }
+
+    // Check the whole batch by canonical employee ID before changing any reporting lines.
+    const targets = await db.collection('employees').find({
+      organizationId: orgId,
+      $or: [{ employeeId: { $in: targetEmpIds } }, { id: { $in: targetEmpIds } }],
+    }, { projection: { employeeId: 1 } }).toArray();
+    const filteredTargetIds = targets.map(person => person.employeeId || person._id.toString());
+    if (!filteredTargetIds.length) {
+      return NextResponse.json({ success: false, message: 'No matching team members found.' }, { status: 400 });
+    }
+    const ancestors = await reportingLine(db, orgId, managerEmpId);
+    if (filteredTargetIds.some(id => ancestors.has(id))) {
+      return NextResponse.json({ success: false, message: reportingLoopMessage }, { status: 409 });
     }
 
     const now = new Date();
-
-    // Update employees collection
     const result = await db.collection('employees').updateMany(
-      {
-        organizationId: orgId,
-        $or: [
-          { employeeId: { $in: filteredTargetIds } },
-          { id: { $in: filteredTargetIds } },
-        ],
-      },
-      {
-        $set: {
-          managerId: managerEmpId,
-          reportingTo: managerEmpId,
-          updatedAt: now,
-        },
-      }
+      { organizationId: orgId, _id: { $in: targets.map(person => person._id) } },
+      { $set: { manager: managerEmpId, managerId: managerEmpId, reportingTo: managerEmpId, updatedAt: now } },
     );
 
     // Also sync in users collection if exists
@@ -105,6 +109,8 @@ export async function POST(req: NextRequest) {
       { success: false, message: 'Failed to assign team member.' },
       { status: 500 }
     );
+  } finally {
+    await releaseReporting?.();
   }
 }
 
@@ -177,6 +183,7 @@ export async function DELETE(req: NextRequest) {
       { organizationId: orgId, employeeId: emp?.employeeId || employeeId },
       {
         $set: {
+          manager: null,
           managerId: null,
           reportingTo: null,
           updatedAt: now,

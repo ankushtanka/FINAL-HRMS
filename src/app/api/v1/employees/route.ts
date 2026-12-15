@@ -1,3 +1,5 @@
+import { lockReportingChanges, reportingBusyMessage, excludedManagerIds, reportingLoopMessage, wouldCreateReportingLoop } from '@/lib/reportingHierarchy';
+import { isReportingManager } from '@/lib/reportingManager';
 import { NextRequest, NextResponse } from 'next/server';
 import { getISTDateString } from '@/lib/dateUtils';
 import { connectToDatabase } from '@/lib/mongodb';import { getAuthContext, checkPermissions } from '@/lib/auth';
@@ -37,6 +39,20 @@ export async function GET(req: NextRequest) {
 
     const { db } = await connectToDatabase();
     const orgId = auth.organizationId;
+
+    if (searchParams.get('managerOptions') === '1') {
+      const access = checkPermissions(auth, ['HR', 'ADMIN', 'SUPER_ADMIN']);
+      if (!access.isAllowed) return NextResponse.json({ success: false, message: access.message }, { status: access.statusCode });
+      const managers = await db.collection('employees').find({
+        organizationId: orgId || 'org-default', role: /^(manager|mgr)$/i,
+      }, { projection: { employeeId: 1, name: 1, firstName: 1, lastName: 1, status: 1, employmentStatus: 1, employmentType: 1, role: 1, managerId: 1, reportingTo: 1 } })
+        .sort({ firstName: 1, employeeId: 1 }).toArray();
+      const excluded = excludedManagerIds(managers, searchParams.get('forEmployee'));
+      const eligible = managers.filter(m => isReportingManager(m) && !excluded.has(m.employeeId));
+      return NextResponse.json({ success: true, data: eligible.map(m => ({
+        employeeId: m.employeeId, name: [m.firstName, m.lastName].filter(Boolean).join(' ') || m.name || 'Manager',
+      })) });
+    }
 
     const andConditions: any[] = [];
 
@@ -146,6 +162,7 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
+  let releaseReporting: (() => Promise<void>) | null = null;
   try {
     const auth = await getAuthContext(req);
     const perm = checkPermissions(auth, ['SUPER_ADMIN', 'ADMIN', 'HR']);
@@ -236,6 +253,11 @@ export async function POST(req: NextRequest) {
       employeeId = await nextId();
     }
 
+    if (managerId) {
+      releaseReporting = await lockReportingChanges(db, orgId);
+      if (!releaseReporting) return NextResponse.json({ success: false, message: reportingBusyMessage }, { status: 409 });
+    }
+
     // Server-Side Manager Validation (Prevent cross-tenant assignment & self-reporting)
     let validatedManagerId = '';
     if (managerId && managerId.trim()) {
@@ -252,13 +274,16 @@ export async function POST(req: NextRequest) {
         $or: [{ employeeId: cleanMgr }, { id: cleanMgr }, { email: cleanMgr.toLowerCase() }],
       });
 
-      if (!managerRecord) {
+      if (!managerRecord || !isReportingManager(managerRecord)) {
         return NextResponse.json(
-          { success: false, message: 'The specified Reporting Manager does not exist within your organization.' },
+          { success: false, message: 'Choose an active manager in your organization.' },
           { status: 400 }
         );
       }
       validatedManagerId = managerRecord.employeeId || cleanMgr;
+      if (await wouldCreateReportingLoop(db, orgId, employeeId, validatedManagerId)) {
+        return NextResponse.json({ success: false, message: reportingLoopMessage }, { status: 409 });
+      }
     }
 
     let isEmployeeSaved = false;
@@ -275,7 +300,7 @@ export async function POST(req: NextRequest) {
         department: department || 'General',
         designation: designation || 'Staff',
         role: requestedRole,
-        status: 'Active',
+        status: isIntern ? 'Active' : (body.status === 'Probation' ? 'Probation' : 'Active'),
         joiningDate: joiningDate || now.toISOString().split('T')[0],
         location: location || 'Headquarters',
         employmentType,
@@ -303,6 +328,8 @@ export async function POST(req: NextRequest) {
         avatar: employeeDoc.avatar,
         role: requestedRole,
         organizationId: orgId,
+        managerId: validatedManagerId,
+        reportingTo: validatedManagerId,
         department: employeeDoc.department,
         designation: employeeDoc.designation,
         ...(credentials ? { passwordHash: credentials.formatted, salt: credentials.salt } : {}),
@@ -319,6 +346,9 @@ export async function POST(req: NextRequest) {
         { upsert: true }
       );
       isUserSaved = true;
+
+      await releaseReporting?.();
+      releaseReporting = null;
 
       // Auto-create salary assignment using revised breakdown formula:
       // Basic 50%, HRA 30% of Basic (15% of Gross), Conveyance ₹2,353, Special Allowance remainder
@@ -449,5 +479,7 @@ export async function POST(req: NextRequest) {
       { success: false, message: error?.message || 'Failed to create account record.' },
       { status: 500 }
     );
+  } finally {
+    await releaseReporting?.();
   }
 }

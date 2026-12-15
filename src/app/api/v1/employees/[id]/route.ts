@@ -1,3 +1,5 @@
+import { lockReportingChanges, reportingBusyMessage, endsTeamAssignment, reportingLoopMessage, unassignDirectReports, wouldCreateReportingLoop } from '@/lib/reportingHierarchy';
+import { isReportingManager } from '@/lib/reportingManager';
 import { NextRequest, NextResponse } from 'next/server';
 import { connectToDatabase } from '@/lib/mongodb';
 import { getAuthContext, checkPermissions } from '@/lib/auth';
@@ -43,8 +45,7 @@ const ALLOWED_UPDATE_FIELDS = [
   'shift',
   'grade',
   'manager',
-  'managerId',
-  'reportingTo',
+  // Team membership fields are validated and set together below.
 ];
 
 const ALLOWED_STATUSES = [
@@ -52,6 +53,7 @@ const ALLOWED_STATUSES = [
   'Probation',
   'Intern',
   'On Leave',
+  'Inactive',
   'Terminated',
   'Resigned',
   'Suspended',
@@ -59,6 +61,7 @@ const ALLOWED_STATUSES = [
 ];
 
 async function updateEmployeeHandler(req: NextRequest, { params }: { params: { id: string } }) {
+  let releaseReporting: (() => Promise<void>) | null = null;
   try {
     const auth = await getAuthContext(req);
     const perm = checkPermissions(auth, ['SUPER_ADMIN', 'ADMIN', 'HR']);
@@ -159,7 +162,11 @@ async function updateEmployeeHandler(req: NextRequest, { params }: { params: { i
     }
 
     // Self-reporting manager validation
-    const mgrVal = (body.manager || body.managerId || '').trim();
+    const assignment = body.managerId ?? body.reportingTo;
+    if (assignment !== undefined && typeof assignment !== 'string') {
+      return NextResponse.json({ success: false, message: 'Invalid reporting manager ID.' }, { status: 400 });
+    }
+    const mgrVal = String(assignment ?? body.manager ?? '').trim();
     if (mgrVal && (mgrVal === existing.employeeId || mgrVal.toLowerCase() === cleanOldEmail)) {
       return NextResponse.json(
         { success: false, message: 'An employee cannot be designated as their own reporting manager.' },
@@ -169,8 +176,13 @@ async function updateEmployeeHandler(req: NextRequest, { params }: { params: { i
 
     const existingIsIntern = isInternRecord(existing);
 
+    if (assignment !== undefined || endsTeamAssignment(body.status)) {
+      releaseReporting = await lockReportingChanges(db, existing.organizationId || orgId || 'org-default');
+      if (!releaseReporting) return NextResponse.json({ success: false, message: reportingBusyMessage }, { status: 409 });
+    }
+
     // Mentor / reporting manager chosen from a list must be a real person in the same organization
-    const requestedManagerId = typeof body.managerId === 'string' ? body.managerId.trim() : '';
+    const requestedManagerId = assignment?.trim() || '';
     if (requestedManagerId) {
       const managerRecord = await db.collection('employees').findOne({
         organizationId: existing.organizationId,
@@ -182,9 +194,13 @@ async function updateEmployeeHandler(req: NextRequest, { params }: { params: { i
           { status: 400 }
         );
       }
-      if (isInternRecord(managerRecord as any)) {
+      if (await wouldCreateReportingLoop(db, existing.organizationId, existing.employeeId, requestedManagerId)) {
+        return NextResponse.json({ success: false, message: reportingLoopMessage }, { status: 409 });
+      }
+      const unchanged = requestedManagerId === (existing.managerId || existing.reportingTo);
+      if (endsTeamAssignment(managerRecord.status) || (!unchanged && !isReportingManager(managerRecord))) {
         return NextResponse.json(
-          { success: false, message: 'An intern cannot be assigned as a reporting manager / mentor.' },
+          { success: false, message: 'Choose an active manager in your organization.' },
           { status: 400 }
         );
       }
@@ -200,7 +216,9 @@ async function updateEmployeeHandler(req: NextRequest, { params }: { params: { i
         updateDoc[field] = typeof body[field] === 'string' ? body[field].trim() : body[field];
       }
     }
-    if (typeof body.managerId === 'string') {
+    if (typeof assignment === 'string') {
+      updateDoc.managerId = requestedManagerId;
+      updateDoc.manager = requestedManagerId;
       updateDoc.reportingTo = requestedManagerId;
     }
 
@@ -333,6 +351,14 @@ if (
       if (targetRole === 'ADMIN' && auth.role !== 'SUPER_ADMIN' && auth.role !== 'ADMIN') {
         return NextResponse.json({ success: false, message: 'Only an Administrator or Super Admin can grant the ADMIN role.' }, { status: 403 });
       }
+      const currentRole = String(existing.role || 'EMPLOYEE').toUpperCase();
+      if (currentRole === 'MANAGER' && targetRole !== 'MANAGER' && existing.employeeId && !endsTeamAssignment(updateDoc.status)) {
+        const member = await db.collection('employees').findOne({
+          organizationId: existing.organizationId,
+          $or: [{ managerId: existing.employeeId }, { reportingTo: existing.employeeId }],
+        }, { projection: { _id: 1 } });
+        if (member) return NextResponse.json({ success: false, message: 'Reassign this manager\'s employees and interns before changing their role.' }, { status: 409 });
+      }
       updateDoc.role = targetRole;
     }
 
@@ -362,6 +388,30 @@ if (
     delete updateDoc.salt;
     delete updateDoc.otp;
 
+    const targetOrgId = existing.organizationId || orgId || 'org-default';
+    const roleChanged = updateDoc.role && updateDoc.role !== String(existing.role || 'EMPLOYEE').toUpperCase();
+    let linkedUser;
+    if (roleChanged && ['MANAGER', 'EMPLOYEE'].includes(updateDoc.role) &&
+        /^(employee|emp|manager|mgr)$/i.test(existing.role || 'EMPLOYEE')) {
+      if (!existing.employeeId) {
+        return NextResponse.json({ success: false, message: 'An employee ID is required to change portal access.' }, { status: 409 });
+      }
+      linkedUser = await db.collection('users').findOne({
+        organizationId: targetOrgId === 'org-default' ? { $in: ['org-default', null] } : targetOrgId,
+        $or: [
+          { employeeId: existing.employeeId },
+          ...(cleanOldEmail ? [{ email: cleanOldEmail, employeeId: { $in: [null, ''] } }] : []),
+        ],
+      }, { projection: { role: 1 } });
+      if (!linkedUser) {
+        return NextResponse.json({ success: false, message: 'Link a login account to this employee before changing portal access.' }, { status: 409 });
+      }
+      userUpdateDoc.employeeId = existing.employeeId;
+      if (!/^(employee|emp|manager|mgr)$/i.test(linkedUser.role || 'EMPLOYEE')) {
+        return NextResponse.json({ success: false, message: 'This login has a different access role. Check the account before changing portal access.' }, { status: 409 });
+      }
+    }
+
     // Update employee record in MongoDB
     const internshipVersionMatch = updateDoc.internship ? { 'internship.extVersion': existing.internship?.extVersion ?? null } : {};
     const employeeUpdate = await db.collection('employees').updateOne({ _id: existing._id, ...internshipVersionMatch }, { $set: updateDoc });
@@ -370,8 +420,8 @@ if (
     }
 
     // Synchronize associated record in users collection
-    const targetOrgId = existing.organizationId || orgId || 'org-default';
     const userQuery: any = {
+      ...(linkedUser ? { _id: linkedUser._id } : {}),
       $or: [
         { employeeId: existing.employeeId },
         { email: cleanOldEmail },
@@ -396,9 +446,13 @@ if (
     if (updateDoc.avatar !== undefined) userUpdateDoc.avatar = updateDoc.avatar;
     if (updateDoc.phone !== undefined) userUpdateDoc.phone = updateDoc.phone;
     if (updateDoc.role !== undefined) userUpdateDoc.role = updateDoc.role;
+    if (updateDoc.managerId !== undefined) {
+      userUpdateDoc.managerId = updateDoc.managerId;
+      userUpdateDoc.reportingTo = updateDoc.managerId;
+    }
 
     if (updateDoc.status !== undefined) {
-      if (['Terminated', 'Suspended', 'Resigned', 'Former Employee'].includes(updateDoc.status)) {
+      if (endsTeamAssignment(updateDoc.status)) {
         userUpdateDoc.status = 'INACTIVE';
       } else if (['Active', 'Probation', 'Intern', 'On Leave'].includes(updateDoc.status)) {
         userUpdateDoc.status = 'ACTIVE';
@@ -406,6 +460,10 @@ if (
     }
 
     await db.collection('users').updateOne(userQuery, { $set: userUpdateDoc });
+
+    if (endsTeamAssignment(updateDoc.status)) {
+      await unassignDirectReports(db, targetOrgId, existing.employeeId);
+    }
 
     // Synchronize salary assignment if salary amount was updated
     if (updateDoc.salary !== undefined && Number(updateDoc.salary) > 0) {
@@ -459,6 +517,8 @@ if (
   } catch (error: any) {
     console.error('Error updating employee:', error);
     return NextResponse.json({ success: false, message: error.message || 'Failed to update employee' }, { status: 500 });
+  } finally {
+    await releaseReporting?.();
   }
 }
 

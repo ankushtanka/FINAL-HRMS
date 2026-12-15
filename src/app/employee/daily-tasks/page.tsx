@@ -5,7 +5,7 @@ import { useSearchParams } from 'next/navigation';
 import { AuthGuard } from '@/components/auth/AuthGuard';
 import { AdminLayout } from '@/components/layout/AdminLayout';
 import { ClockOutReportDialog } from '@/components/attendance/ClockOutReportDialog';
-import { fetchInternPolicy } from '@/components/interns/InternPolicyCard';
+import { PolicyNotice, useInternPolicies } from '@/components/interns/InternPolicyCard';
 import { getISTDateString } from '@/lib/dateUtils';
 import { TASK_ATTACHMENT_MAX_BYTES, type TaskAttachment, type TaskChangeRequest, type TaskProgressUpdate, type TaskReview } from '@/types/dailyTasks';
 import { TaskProgressReplies } from '@/components/tasks/TaskProgressReplies';
@@ -80,7 +80,8 @@ function EmployeeDailyTasks() {
   const [selectedDate, setSelectedDate] = useState<string>(todayStr);
   const [tasks, setTasks] = useState<DailyTask[]>([]);
   const [workLogs, setWorkLogs] = useState<any[]>([]);
-  const [isIntern, setIsIntern] = useState(false);
+  const policyState = useInternPolicies();
+  const isIntern = policyState.policy?.isIntern === true;
   const [attendanceState, setAttendanceState] = useState<'loading' | 'clockedIn' | 'clockedOut' | 'notClockedIn' | 'unavailable'>('loading');
   const [clockOutOpen, setClockOutOpen] = useState(false);
   const [clockOutDate, setClockOutDate] = useState<string | null>(null);
@@ -172,11 +173,7 @@ function EmployeeDailyTasks() {
   }, []);
   useEffect(() => { void fetchWorkLogs(); }, [fetchWorkLogs]);
 
-  useEffect(() => {
-    let active = true;
-    void fetchInternPolicy().then(policy => { if (active) setIsIntern(Boolean(policy?.isIntern)); });
-    return () => { active = false; };
-  }, []);
+
 
   useEffect(() => {
     if (!isIntern || clockOutConfirmed) return;
@@ -344,6 +341,7 @@ function EmployeeDailyTasks() {
         ]}
       >
         <div className="space-y-6 max-w-6xl mx-auto px-4 py-6">
+          <PolicyNotice state={policyState} />
           {/* Header */}
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div>
