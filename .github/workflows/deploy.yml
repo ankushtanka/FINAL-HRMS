@@ -94,7 +94,22 @@ jobs:
           GHCR_PULL_TOKEN: ${{ secrets.GHCR_PULL_TOKEN }}
         run: |
           mkdir -p stage
-          printf '%s\n' "$APP_ENV_FILE" | tr -d '\r' > stage/app.env
+          # Normalise: drop CR/BOM, leading spaces, "export ", spaces around "=", wrapping quotes
+          printf '%s\n' "$APP_ENV_FILE" | tr -d '\r' | sed -E \
+            -e '1s/^\xEF\xBB\xBF//' \
+            -e 's/^[[:space:]]+//' \
+            -e 's/^export[[:space:]]+//' \
+            -e 's/^([A-Za-z_][A-Za-z0-9_.-]*)[[:space:]]*=[[:space:]]*/\1=/' \
+            -e 's/^([A-Za-z_][A-Za-z0-9_.-]*)="(.*)"[[:space:]]*$/\1=\2/' \
+            -e "s/^([A-Za-z_][A-Za-z0-9_.-]*)='(.*)'[[:space:]]*\$/\\1=\\2/" \
+            > stage/app.env
+          # Validate: report only line numbers (secret values are never printed)
+          BAD=$(grep -nvE '^(#.*|[A-Za-z_][A-Za-z0-9_.-]*=.*|[[:space:]]*)$' stage/app.env | cut -d: -f1 | tr '\n' ' ' || true)
+          if [ -n "$BAD" ]; then
+            echo "::error::APP_ENV_FILE has invalid lines (not KEY=value) at line number(s): $BAD"
+            exit 1
+          fi
+          echo "APP_ENV_FILE ok: $(grep -cE '^[A-Za-z_]' stage/app.env) variables"
           printf '%s' "$GHCR_PULL_TOKEN" > stage/ghcr.token
           cp infinitive-hrms-*.tgz stage/chart.tgz
           cp "deploy/helm/infinitive-hrms/${VALUES_FILE}" stage/values.yaml
