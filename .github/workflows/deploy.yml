@@ -94,7 +94,7 @@ jobs:
           GHCR_PULL_TOKEN: ${{ secrets.GHCR_PULL_TOKEN }}
         run: |
           mkdir -p stage
-          printf '%s\n' "$APP_ENV_FILE" > stage/app.env
+          printf '%s\n' "$APP_ENV_FILE" | tr -d '\r' > stage/app.env
           printf '%s' "$GHCR_PULL_TOKEN" > stage/ghcr.token
           cp infinitive-hrms-*.tgz stage/chart.tgz
           cp "deploy/helm/infinitive-hrms/${VALUES_FILE}" stage/values.yaml
