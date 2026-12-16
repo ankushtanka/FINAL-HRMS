@@ -1,0 +1,4 @@
+route:
+  hostname: dev-hrms.example.com
+  parentRef:
+    sectionName: https-dev

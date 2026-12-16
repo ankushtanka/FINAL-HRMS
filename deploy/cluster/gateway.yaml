@@ -1,0 +1,67 @@
+# Shared Envoy Gateway entry point for dev + prod. Apply once per cluster (server setup).
+# Edit the two hostnames below (and the email in cluster-issuer.yaml) before applying.
+apiVersion: gateway.networking.k8s.io/v1
+kind: GatewayClass
+metadata:
+  name: eg
+spec:
+  controllerName: gateway.envoyproxy.io/gatewayclass-controller
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: eg
+  namespace: envoy-gateway-system
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt-prod
+spec:
+  gatewayClassName: eg
+  listeners:
+    - name: http
+      protocol: HTTP
+      port: 80
+      allowedRoutes:
+        namespaces: { from: All }
+    - name: https-dev
+      protocol: HTTPS
+      port: 443
+      hostname: dev-hrms.example.com
+      tls:
+        mode: Terminate
+        certificateRefs:
+          - name: hrms-dev-tls
+      allowedRoutes:
+        namespaces:
+          from: Selector
+          selector:
+            matchLabels: { kubernetes.io/metadata.name: hrms-dev }
+    - name: https-prod
+      protocol: HTTPS
+      port: 443
+      hostname: hrms.example.com
+      tls:
+        mode: Terminate
+        certificateRefs:
+          - name: hrms-prod-tls
+      allowedRoutes:
+        namespaces:
+          from: Selector
+          selector:
+            matchLabels: { kubernetes.io/metadata.name: hrms-prod }
+---
+# Redirect all plain-HTTP traffic to HTTPS (ACME HTTP-01 solver routes are more specific and still win)
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: http-to-https
+  namespace: envoy-gateway-system
+spec:
+  parentRefs:
+    - name: eg
+      sectionName: http
+  rules:
+    - filters:
+        - type: RequestRedirect
+          requestRedirect:
+            scheme: https
+            statusCode: 301

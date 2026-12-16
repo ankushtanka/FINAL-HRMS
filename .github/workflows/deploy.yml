@@ -1,4 +1,4 @@
-name: Build, push to GHCR and deploy to k3s
+name: Build, push to GHCR and deploy with Helm
 
 on:
   push:
@@ -11,7 +11,6 @@ concurrency:
 
 env:
   REGISTRY: ghcr.io
-  APP_NAME: infinitive-hrms
 
 jobs:
   build:
@@ -21,16 +20,17 @@ jobs:
       contents: read
       packages: write
     outputs:
-      image: ${{ steps.meta.outputs.image }}
+      repo: ${{ steps.meta.outputs.repo }}
+      tag: ${{ steps.meta.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
 
-      - name: Compute image name and env
+      - name: Compute image name
         id: meta
         run: |
-          IMG="${REGISTRY}/${GITHUB_REPOSITORY,,}"
-          echo "image=${IMG}:${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
-          echo "repo=${IMG}" >> "$GITHUB_OUTPUT"
+          REPO="${REGISTRY}/${GITHUB_REPOSITORY,,}"
+          echo "repo=${REPO}" >> "$GITHUB_OUTPUT"
+          echo "tag=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
 
       - uses: docker/setup-buildx-action@v3
 
@@ -46,7 +46,7 @@ jobs:
           context: .
           push: true
           tags: |
-            ${{ steps.meta.outputs.image }}
+            ${{ steps.meta.outputs.repo }}:${{ steps.meta.outputs.tag }}
             ${{ steps.meta.outputs.repo }}:${{ github.ref_name }}
           build-args: |
             NEXT_PUBLIC_APP_URL=${{ vars.NEXT_PUBLIC_APP_URL }}
@@ -57,51 +57,78 @@ jobs:
           cache-to: type=gha,mode=max
 
   deploy:
-    name: Deploy to k3s (Proxmox VPS)
+    name: Helm deploy (Proxmox VPS / k3s)
     needs: build
     runs-on: ubuntu-latest
     # GitHub Environments "develop" and "main" hold per-env secrets/vars
     environment: ${{ github.ref_name }}
+    env:
+      NAMESPACE: ${{ github.ref_name == 'main' && 'hrms-prod' || 'hrms-dev' }}
+      VALUES_FILE: ${{ github.ref_name == 'main' && 'values-prod.yaml' || 'values-dev.yaml' }}
+      RELEASE: infinitive-hrms
+      SSH_HOST: ${{ secrets.SSH_HOST }}
+      SSH_USER: ${{ secrets.SSH_USER }}
+      SSH_PORT: ${{ secrets.SSH_PORT || '22' }}
     steps:
       - uses: actions/checkout@v4
 
       - name: Set up SSH
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
         run: |
           install -m 700 -d ~/.ssh
-          echo "${{ secrets.SSH_PRIVATE_KEY }}" > ~/.ssh/id_ed25519
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_ed25519
           chmod 600 ~/.ssh/id_ed25519
-          ssh-keyscan -p "${{ secrets.SSH_PORT || 22 }}" "${{ secrets.SSH_HOST }}" >> ~/.ssh/known_hosts
+          ssh-keyscan -p "$SSH_PORT" "$SSH_HOST" >> ~/.ssh/known_hosts
 
-      - name: Render manifests
-        env:
-          NAMESPACE: ${{ github.ref_name == 'main' && 'hrms-prod' || 'hrms-dev' }}
-          IMAGE: ${{ needs.build.outputs.image }}
-          APP_HOST: ${{ vars.APP_HOST }}
-        run: |
-          export APP_NAME="${APP_NAME}"
-          envsubst < k8s/app.yaml > rendered.yaml
-          # runtime env (.env content) stored as a GitHub Environment secret
-          printf '%s\n' "${{ secrets.APP_ENV_FILE }}" > app.env
-          echo "NAMESPACE=$NAMESPACE" >> "$GITHUB_ENV"
+      - uses: azure/setup-helm@v4
 
-      - name: Deploy over SSH
-        env:
-          GHCR_USER: ${{ github.actor }}
-          GHCR_TOKEN: ${{ secrets.GHCR_PULL_TOKEN }}
+      - name: Lint and package chart
         run: |
-          SSH="ssh -p ${{ secrets.SSH_PORT || 22 }} -i ~/.ssh/id_ed25519 ${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}"
-          SCP="scp -P ${{ secrets.SSH_PORT || 22 }} -i ~/.ssh/id_ed25519"
-          $SCP rendered.yaml app.env ${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}:/tmp/
-          $SSH "bash -s" <<REMOTE
+          helm lint deploy/helm/infinitive-hrms -f "deploy/helm/infinitive-hrms/${VALUES_FILE}"
+          helm package deploy/helm/infinitive-hrms -d .
+
+      - name: Stage files on server
+        env:
+          APP_ENV_FILE: ${{ secrets.APP_ENV_FILE }}
+          GHCR_PULL_TOKEN: ${{ secrets.GHCR_PULL_TOKEN }}
+        run: |
+          mkdir -p stage
+          printf '%s\n' "$APP_ENV_FILE" > stage/app.env
+          printf '%s' "$GHCR_PULL_TOKEN" > stage/ghcr.token
+          cp infinitive-hrms-*.tgz stage/chart.tgz
+          cp "deploy/helm/infinitive-hrms/${VALUES_FILE}" stage/values.yaml
+          ssh -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" 'install -m 700 -d ~/hrms-deploy'
+          scp -P "$SSH_PORT" stage/* "$SSH_USER@$SSH_HOST:hrms-deploy/"
+
+      - name: Deploy
+        env:
+          GHCR_USER: ${{ github.repository_owner }}
+          IMAGE_REPO: ${{ needs.build.outputs.repo }}
+          IMAGE_TAG: ${{ needs.build.outputs.tag }}
+        run: |
+          ssh -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" \
+            bash -s -- "$NAMESPACE" "$RELEASE" "$IMAGE_REPO" "$IMAGE_TAG" "$GHCR_USER" <<'REMOTE'
           set -euo pipefail
-          K="sudo k3s kubectl"
-          \$K apply -f /tmp/rendered.yaml
-          \$K -n $NAMESPACE create secret docker-registry ghcr-pull \
-            --docker-server=ghcr.io --docker-username='$GHCR_USER' --docker-password='$GHCR_TOKEN' \
-            --dry-run=client -o yaml | \$K apply -f -
-          \$K -n $NAMESPACE create secret generic ${APP_NAME}-env \
-            --from-env-file=/tmp/app.env --dry-run=client -o yaml | \$K apply -f -
-          rm -f /tmp/app.env /tmp/rendered.yaml
-          \$K -n $NAMESPACE rollout restart deploy/${APP_NAME}
-          \$K -n $NAMESPACE rollout status deploy/${APP_NAME} --timeout=300s
+          NS="$1"; REL="$2"; REPO="$3"; TAG="$4"; GUSER="$5"
+          D="$HOME/hrms-deploy"
+          export KUBECONFIG="${KUBECONFIG:-$HOME/.kube/config}"
+          trap 'rm -f "$D/app.env" "$D/ghcr.token"' EXIT
+
+          kubectl create namespace "$NS" --dry-run=client -o yaml | kubectl apply -f -
+          kubectl -n "$NS" create secret docker-registry ghcr-pull \
+            --docker-server=ghcr.io --docker-username="$GUSER" \
+            --docker-password="$(cat "$D/ghcr.token")" \
+            --dry-run=client -o yaml | kubectl apply -f -
+          kubectl -n "$NS" create secret generic "$REL-env" \
+            --from-env-file="$D/app.env" --dry-run=client -o yaml | kubectl apply -f -
+
+          helm upgrade --install "$REL" "$D/chart.tgz" -n "$NS" \
+            -f "$D/values.yaml" \
+            --set image.repository="$REPO" --set image.tag="$TAG" \
+            --set existingSecret="$REL-env" \
+            --atomic --wait --timeout 5m
+          # env secret changes are not detected by Helm -> force pods to pick them up
+          kubectl -n "$NS" rollout restart deploy/infinitive-hrms
+          kubectl -n "$NS" rollout status deploy/infinitive-hrms --timeout=300s
           REMOTE

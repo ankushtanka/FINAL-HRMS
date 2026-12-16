@@ -2,11 +2,16 @@ node_modules
 .next
 .git
 .github
+deploy
 k8s
 docs
 reports
-*.md
-*.docx
+scripts
+supabase
+README.md
+MANAGER_PANEL_UI_AUDIT.md
+# Root-level docx is a fallback copy; the template the app reads lives in public/downloads
+/Experience_Cum_Relieving_Letter.docx
 .env*
 Dockerfile
 .dockerignore

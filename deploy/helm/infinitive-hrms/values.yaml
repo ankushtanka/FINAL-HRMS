@@ -1,0 +1,46 @@
+image:
+  repository: ghcr.io/sumit-8125/final-hrms
+  tag: latest
+  pullPolicy: IfNotPresent
+
+# Name of an existing docker-registry secret for GHCR (created by the pipeline)
+imagePullSecrets:
+  - name: ghcr-pull
+
+# Name of an existing Secret holding the app's runtime env (created by the pipeline
+# from the APP_ENV_FILE GitHub secret). Kept out of Helm values/release history.
+existingSecret: infinitive-hrms-env
+
+# node-cron runs inside the app -> keep 1 replica or jobs run twice.
+replicaCount: 1
+
+service:
+  port: 80
+  targetPort: 3000
+
+# Gateway API route attached to the shared Envoy Gateway
+route:
+  enabled: true
+  hostname: hrms.example.com
+  parentRef:
+    name: eg
+    namespace: envoy-gateway-system
+    sectionName: https   # listener name in deploy/cluster/gateway.yaml
+
+env:
+  TZ: Asia/Kolkata
+
+probes:
+  path: /api/healthz
+
+resources:
+  requests: { cpu: 100m, memory: 256Mi }
+  limits: { memory: 768Mi }
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 1001
+  runAsGroup: 1001
+containerSecurityContext:
+  allowPrivilegeEscalation: false
+  capabilities: { drop: [ALL] }
