@@ -1,0 +1,12 @@
+node_modules
+.next
+.git
+.github
+k8s
+docs
+reports
+*.md
+*.docx
+.env*
+Dockerfile
+.dockerignore
