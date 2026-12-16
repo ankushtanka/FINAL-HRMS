@@ -1,4 +1,4 @@
 route:
-  hostname: dev-hrms.example.com
+  hostname: dev-hr.infinitivecloud.com
   parentRef:
     sectionName: https-dev

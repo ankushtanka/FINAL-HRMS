@@ -1,5 +1,5 @@
 route:
-  hostname: hrms.example.com
+  hostname: hr.infinitivecloud.com
   parentRef:
     sectionName: https-prod
 resources:

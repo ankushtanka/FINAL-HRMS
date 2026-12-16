@@ -19,5 +19,5 @@ Variables: `NEXT_PUBLIC_APP_URL`, `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPAB
 INTEGRATION_ENCRYPTION_KEY, CRON_SECRET, NEXT_PUBLIC_APP_URL, SMTP_*; plus WHATSAPP_* / MICROSOFT_* if used.
 Format: plain `KEY=value` lines (no quotes, no `export`).
 
-Replace `example.com` hostnames in `cluster/gateway.yaml`, `values-dev.yaml`, `values-prod.yaml`,
+Hostnames: prod `hr.infinitivecloud.com`, dev `dev-hr.infinitivecloud.com` (set in `cluster/gateway.yaml` and the values files).
 .

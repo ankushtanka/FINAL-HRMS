@@ -25,7 +25,7 @@ spec:
     - name: https-dev
       protocol: HTTPS
       port: 443
-      hostname: dev-hrms.example.com
+      hostname: dev-hr.infinitivecloud.com
       tls:
         mode: Terminate
         certificateRefs:
@@ -38,7 +38,7 @@ spec:
     - name: https-prod
       protocol: HTTPS
       port: 443
-      hostname: hrms.example.com
+      hostname: hr.infinitivecloud.com
       tls:
         mode: Terminate
         certificateRefs:

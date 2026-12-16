@@ -21,7 +21,7 @@ service:
 # Gateway API route attached to the shared Envoy Gateway
 route:
   enabled: true
-  hostname: hrms.example.com
+  hostname: hr.infinitivecloud.com
   parentRef:
     name: eg
     namespace: envoy-gateway-system
