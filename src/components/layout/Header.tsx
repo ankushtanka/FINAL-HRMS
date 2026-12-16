@@ -56,6 +56,62 @@ export const Header: React.FC<HeaderProps> = ({ onMenuClick }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [isSearchOpen, setIsSearchOpen] = useState(false);
   const searchRef = useRef<HTMLDivElement>(null);
+  const pathname = usePathname() || '';
+  const roleStr = (user?.role || '').toUpperCase();
+  const isEmployeeRole = roleStr === 'EMPLOYEE' || pathname.startsWith('/employee');
+  const isManagerRole = roleStr === 'MANAGER' || pathname.startsWith('/manager');
+  const [managerSearchResults, setManagerSearchResults] = useState<Array<{ type: string; title: string; subtitle: string; url: string }>>([]);
+  const [adminEmployeeSearchResults, setAdminEmployeeSearchResults] = useState<Array<{ type: string; title: string; subtitle: string; url: string }>>([]);
+
+  useEffect(() => {
+    if (!isManagerRole || !searchQuery.trim()) {
+      setManagerSearchResults([]);
+      return;
+    }
+    const controller = new AbortController();
+    const timer = window.setTimeout(async () => {
+      try {
+        const params = new URLSearchParams({ page: '1', limit: '6', search: searchQuery.trim() });
+        const response = await fetch(`/api/v1/manager/team?${params.toString()}`, { signal: controller.signal, cache: 'no-store' });
+        const json = await response.json();
+        const members = Array.isArray(json?.data?.teamMembers) ? json.data.teamMembers : [];
+        setManagerSearchResults(members.map((member: any) => ({
+          type: 'Team Member',
+          title: member.name || `${member.firstName || ''} ${member.lastName || ''}`.trim() || member.employeeId,
+          subtitle: `${member.employeeId || ''} • ${member.department || member.designation || ''}`,
+          url: '/manager/team',
+        })));
+      } catch {
+        if (!controller.signal.aborted) setManagerSearchResults([]);
+      }
+    }, 250);
+    return () => { window.clearTimeout(timer); controller.abort(); };
+  }, [isManagerRole, searchQuery]);
+
+  useEffect(() => {
+    if (isEmployeeRole || isManagerRole || !searchQuery.trim()) {
+      setAdminEmployeeSearchResults([]);
+      return;
+    }
+    const controller = new AbortController();
+    const timer = window.setTimeout(async () => {
+      try {
+        const params = new URLSearchParams({ page: '1', limit: '8', search: searchQuery.trim() });
+        const response = await fetch(`/api/v1/employees?${params.toString()}`, { signal: controller.signal, cache: 'no-store' });
+        const json = await response.json();
+        const employees = Array.isArray(json?.data) ? json.data : [];
+        setAdminEmployeeSearchResults(employees.map((employee: any) => ({
+          type: employee.role === 'INTERN' || employee.employmentType === 'Intern' ? 'Intern' : 'Employee',
+          title: [employee.firstName, employee.lastName].filter(Boolean).join(' ') || employee.name || employee.employeeId,
+          subtitle: `${employee.employeeId || ''} • ${employee.department || employee.designation || ''}`,
+          url: employee.role === 'INTERN' || employee.employmentType === 'Intern' ? '/admin/interns' : '/admin/employees',
+        })));
+      } catch {
+        if (!controller.signal.aborted) setAdminEmployeeSearchResults([]);
+      }
+    }, 250);
+    return () => { window.clearTimeout(timer); controller.abort(); };
+  }, [isEmployeeRole, isManagerRole, searchQuery]);
 
   // Notification category filter
   const [notifCategory, setNotifCategory] = useState<string>('all');
@@ -85,7 +141,26 @@ export const Header: React.FC<HeaderProps> = ({ onMenuClick }) => {
     if (!searchQuery.trim()) return [];
     const q = searchQuery.toLowerCase().trim();
 
-    const matchedEmployees = (state.employees || [])
+    // Employees must only search their own workspace data. The admin employee
+    // store can contain organization-wide data, so never expose it here.
+    if (isEmployeeRole) {
+      return (notifications || [])
+        .filter((notification) => [notification.title, notification.message, notification.category]
+          .some((value) => String(value || '').toLowerCase().includes(q)))
+        .slice(0, 6)
+        .map((notification) => ({
+          type: 'Notification',
+          title: notification.title || 'Notification',
+          subtitle: notification.message || notification.category || '',
+          url: '/employee/notifications',
+        }));
+    }
+
+    if (isManagerRole) return managerSearchResults;
+
+    const matchedEmployees = adminEmployeeSearchResults.length
+      ? adminEmployeeSearchResults
+      : (state.employees || [])
       .filter(
         (e) =>
           e.firstName.toLowerCase().includes(q) ||
@@ -159,10 +234,6 @@ export const Header: React.FC<HeaderProps> = ({ onMenuClick }) => {
     }
   };
 
-  const roleStr = (user?.role || '').toUpperCase();
-  const pathname = usePathname() || '';
-  const isEmployeeRole = roleStr === 'EMPLOYEE' || pathname.startsWith('/employee');
-  const isManagerRole = roleStr === 'MANAGER' || pathname.startsWith('/manager');
   const isAdminTheme = !isManagerRole;
 
   const headerTitle = isEmployeeRole ? 'Employee Workspace' : isManagerRole ? 'Manager Portal' : 'Enterprise Control Center';
@@ -170,7 +241,11 @@ export const Header: React.FC<HeaderProps> = ({ onMenuClick }) => {
   const notificationsHref = isEmployeeRole ? '/employee/notifications' : isManagerRole ? '/manager/notifications' : '/admin/notifications';
   const profileHref = isEmployeeRole ? '/employee/profile' : '/admin/settings';
   const settingsHref = isEmployeeRole ? '/employee/settings' : '/admin/settings';
-  const searchPlaceholder = isEmployeeRole ? 'Search documents, leaves, support tickets...' : 'Search employees, ID, departments, leaves...';
+  const searchPlaceholder = isEmployeeRole
+    ? 'Search your notifications and workspace...'
+    : isManagerRole
+      ? 'Search your team by name, email, or ID...'
+      : 'Search employees, ID, departments, leaves...';
 
   return (
     <header className={`sticky top-0 z-30 flex h-16 w-full items-center justify-between border-b px-4 sm:px-6 lg:px-8 shadow-2xs ${
