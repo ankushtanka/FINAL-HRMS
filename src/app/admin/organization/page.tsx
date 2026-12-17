@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { AdminLayout } from '@/components/layout/AdminLayout';
 import { useEmsStore } from '@/store/emsStore';
 import {
@@ -39,6 +39,10 @@ export default function OrganizationPage() {
     addLocation,
     updateLocation,
     deleteLocation,
+    setEmployees,
+    setDepartments,
+    setDesignations,
+    setLocations,
   } = useEmsStore();
 
   const [activeTab, setActiveTab] = useState<'departments' | 'designations' | 'locations' | 'hierarchy'>('departments');
@@ -71,6 +75,33 @@ export default function OrganizationPage() {
     type: 'department' | 'designation' | 'location';
     assignedCount: number;
   } | null>(null);
+
+  // The store action functions are recreated by the lightweight store hook; this
+  // hydration intentionally runs once when the page mounts.
+  useEffect(() => {
+    let cancelled = false;
+    Promise.allSettled([
+      fetch('/api/v1/organization'),
+      fetch('/api/v1/employees?limit=1000'),
+    ]).then(async ([organizationRes, employeesRes]) => {
+      if (cancelled) return;
+      if (organizationRes.status === 'fulfilled' && organizationRes.value.ok) {
+        const json = await organizationRes.value.json();
+        const data = json?.data || {};
+        if (Array.isArray(data.departments)) setDepartments(data.departments as any);
+        if (Array.isArray(data.designations)) setDesignations(data.designations as any);
+        if (Array.isArray(data.locations)) setLocations(data.locations as any);
+      }
+      if (employeesRes.status === 'fulfilled' && employeesRes.value.ok) {
+        const json = await employeesRes.value.json();
+        if (json.success && Array.isArray(json.data)) setEmployees(json.data as any);
+      }
+    }).catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const showToast = (msg: string) => {
     setToastMessage(msg);

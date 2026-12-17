@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { connectToDatabase } from '@/lib/mongodb';
 import { getAuthContext, checkPermissions } from '@/lib/auth';
 import { logAuditEvent } from '@/lib/audit';
+import { isExcludedFromOperationalProcessing, isInternRecord } from '@/lib/employmentType';
 
 export const dynamic = 'force-dynamic';
 
@@ -37,6 +38,14 @@ export async function POST(req: NextRequest) {
       pfNumber,
       pfUan,
       uan,
+      pfEnabled,
+      pfPercent,
+      ptEnabled,
+      ptAmount,
+      tdsPercent,
+      esiEnabled,
+      esiPercent,
+      overtimeRatePerHour,
     } = body;
 
     const { db } = await connectToDatabase();
@@ -63,7 +72,9 @@ export async function POST(req: NextRequest) {
         ];
       }
 
-      const activeEmployees = await db.collection('employees').find(empQuery).toArray();
+      const activeEmployees = (await db.collection('employees').find(empQuery).toArray()).filter((employee: any) =>
+        !isInternRecord(employee) && !isExcludedFromOperationalProcessing(employee, now.toISOString().slice(0, 10)),
+      );
       if (activeEmployees.length === 0) {
         return NextResponse.json({ success: false, message: 'No eligible active employees found to assign salaries.' }, { status: 400 });
       }
@@ -108,6 +119,14 @@ export async function POST(req: NextRequest) {
           effectiveFrom: fromDate,
           effectiveTo: null,
           status: 'Active',
+          ...(pfEnabled !== undefined ? { pfEnabled: Boolean(pfEnabled) } : {}),
+          ...(pfPercent !== undefined ? { pfPercent: Math.max(0, Number(pfPercent) || 0) } : {}),
+          ...(ptEnabled !== undefined ? { ptEnabled: Boolean(ptEnabled) } : {}),
+          ...(ptAmount !== undefined ? { ptAmount: Math.max(0, Number(ptAmount) || 0) } : {}),
+          ...(tdsPercent !== undefined ? { tdsPercent: Math.max(0, Number(tdsPercent) || 0) } : {}),
+          ...(esiEnabled !== undefined ? { esiEnabled: Boolean(esiEnabled) } : {}),
+          ...(esiPercent !== undefined ? { esiPercent: Math.max(0, Number(esiPercent) || 0) } : {}),
+          ...(overtimeRatePerHour !== undefined ? { overtimeRatePerHour: Math.max(0, Number(overtimeRatePerHour) || 0) } : {}),
           assignedBy: auth.email || auth.userId,
           createdAt: now,
           updatedAt: now,
@@ -178,6 +197,14 @@ export async function POST(req: NextRequest) {
       effectiveFrom: fromDate,
       effectiveTo: toDate,
       status: 'Active',
+      ...(pfEnabled !== undefined ? { pfEnabled: Boolean(pfEnabled) } : {}),
+      ...(pfPercent !== undefined ? { pfPercent: Math.max(0, Number(pfPercent) || 0) } : {}),
+      ...(ptEnabled !== undefined ? { ptEnabled: Boolean(ptEnabled) } : {}),
+      ...(ptAmount !== undefined ? { ptAmount: Math.max(0, Number(ptAmount) || 0) } : {}),
+      ...(tdsPercent !== undefined ? { tdsPercent: Math.max(0, Number(tdsPercent) || 0) } : {}),
+      ...(esiEnabled !== undefined ? { esiEnabled: Boolean(esiEnabled) } : {}),
+      ...(esiPercent !== undefined ? { esiPercent: Math.max(0, Number(esiPercent) || 0) } : {}),
+      ...(overtimeRatePerHour !== undefined ? { overtimeRatePerHour: Math.max(0, Number(overtimeRatePerHour) || 0) } : {}),
       assignedBy: auth.email || auth.userId,
       createdAt: now,
       updatedAt: now,

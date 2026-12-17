@@ -33,6 +33,7 @@ import { mockEmployees, mockDepartments, mockDesignations, mockLocations } from 
 import { mockAttendanceRecords, mockAdminLeaveRequests } from '@/data/attendance';
 import { mockHolidayEvents, mockAnnouncements, mockRecentActivities } from '@/data/dashboard';
 import { mockEmployeeDocuments, mockJobOpenings, mockCandidates, mockPayrollRecords, mockPerformanceReviews } from '@/data/modulesData';
+import { isInternRecord } from '@/lib/employmentType';
 
 export const defaultNotificationPreferences: NotificationPreference[] = [
   { id: 'pref-1', eventKey: 'employee_added', eventName: 'New Employee Added', category: 'employee', inApp: true, email: true, sms: false, whatsapp: false },
@@ -238,7 +239,7 @@ const cleanInitialState: EmsDataState = {
       code: 'DED_TDS',
       type: 'Deduction',
       calcType: 'Percentage of Gross',
-      value: 10,
+      value: 0,
       appliesTo: 'All Employees',
       effectiveFrom: '2026-01-01',
       active: true,
@@ -253,7 +254,7 @@ const cleanInitialState: EmsDataState = {
     overtimeRatePerHour: 250,
     pfDefaultPercent: 12,
     ptDefaultAmount: 200,
-    tdsDefaultPercent: 10,
+    tdsDefaultPercent: 0,
     esiDefaultPercent: 0.75,
     lopRule: 'Pro-rata Basic',
     payslipNumberFormat: 'PAY-{YEAR}-{MONTH}-{EMP}',
@@ -447,6 +448,26 @@ export function useEmsStore() {
       ...prev,
       employees: list,
     }));
+  };
+
+  const setDepartments = (list: Department[]) => {
+    setState((prev) => ({ ...prev, departments: list }));
+  };
+
+  const setDesignations = (list: Designation[]) => {
+    setState((prev) => ({ ...prev, designations: list }));
+  };
+
+  const setLocations = (list: Location[]) => {
+    setState((prev) => ({ ...prev, locations: list }));
+  };
+
+  const setAttendance = (list: AttendanceRecord[]) => {
+    setState((prev) => ({ ...prev, attendance: list }));
+  };
+
+  const setLeaves = (list: LeaveRequestAdmin[]) => {
+    setState((prev) => ({ ...prev, leaves: list }));
   };
 
   const updateEmployee = (id: string, updatedFields: Partial<Employee>) => {
@@ -1604,7 +1625,8 @@ export function useEmsStore() {
       const lopDeduction = p.unpaidLeaveDays > 0 ? Math.round((basic / workingDays) * p.unpaidLeaveDays) : 0;
       const pfDeduction = profileData.pfEnabled !== false ? Math.round(basic * ((profileData.pfPercent || state.payrollSettings?.pfDefaultPercent || 12) / 100)) : 0;
       const ptDeduction = profileData.ptEnabled !== false ? (profileData.ptAmount || state.payrollSettings?.ptDefaultAmount || 200) : 0;
-      const taxDeduction = Math.round(grossSalary * ((profileData.tdsPercent || state.payrollSettings?.tdsDefaultPercent || 10) / 100));
+      const configuredTds = profileData.tdsPercent ?? state.payrollSettings?.tdsDefaultPercent ?? 0;
+      const taxDeduction = Math.round(grossSalary * (Number(configuredTds) / 100));
       const esiDeduction = profileData.esiEnabled ? Math.round(grossSalary * ((profileData.esiPercent || 0.75) / 100)) : 0;
 
       const totalDeductions = lopDeduction + pfDeduction + ptDeduction + taxDeduction + esiDeduction + (p.loanDeduction || 0) + (p.otherDeductions || 0);
@@ -1653,7 +1675,15 @@ export function useEmsStore() {
     ];
     const payPeriod = `${monthNames[month - 1]} ${year}`;
 
-    const activeEmployees = state.employees.filter((e) => e.status !== 'Terminated' && e.status !== 'Former Employee');
+    const activeEmployees = state.employees.filter((e) =>
+      e.status !== 'Terminated' &&
+      e.status !== 'Former Employee' &&
+      e.status !== 'Inactive' &&
+      e.status !== 'Resigned' &&
+      e.status !== 'Suspended' &&
+      e.role?.toUpperCase() !== 'SUPER_ADMIN' &&
+      !isInternRecord(e)
+    );
     const existingPeriodRecords = (state.payrollRecords || []).filter((p) => p.payMonth === month && p.payYear === year);
 
     if (activeEmployees.length === 0) {
@@ -1700,7 +1730,8 @@ export function useEmsStore() {
       const lopDeduction = unpaidLeaveDays > 0 ? Math.round((basic / workingDays) * unpaidLeaveDays) : 0;
       const pfDeduction = profile?.pfEnabled !== false ? Math.round(basic * ((profile?.pfPercent || state.payrollSettings?.pfDefaultPercent || 12) / 100)) : 0;
       const ptDeduction = profile?.ptEnabled !== false ? (profile?.ptAmount || state.payrollSettings?.ptDefaultAmount || 200) : 0;
-      const taxDeduction = Math.round(grossSalary * ((profile?.tdsPercent || state.payrollSettings?.tdsDefaultPercent || 10) / 100));
+      const configuredTds = profile?.tdsPercent ?? state.payrollSettings?.tdsDefaultPercent ?? 0;
+      const taxDeduction = Math.round(grossSalary * (Number(configuredTds) / 100));
       const esiDeduction = profile?.esiEnabled ? Math.round(grossSalary * ((profile?.esiPercent || state.payrollSettings?.esiDefaultPercent || 0.75) / 100)) : 0;
       const loanDeduction = 0;
       const otherDeductions = 0;
@@ -1914,13 +1945,16 @@ export function useEmsStore() {
 
   // Derived Dynamic Statistics (NEVER hardcoded)
   const safeEmployees = Array.isArray(state.employees) ? state.employees : [];
-  const totalEmployeesCount = safeEmployees.length;
-  const activeEmployeesCount = safeEmployees.filter((e) => e.status === 'Active' || e.status === 'Probation').length;
-  const onLeaveCount = safeEmployees.filter((e) => e.status === 'On Leave').length;
+  const companyEmployees = safeEmployees.filter((e) =>
+    !isInternRecord(e) && String(e.role || '').toUpperCase() !== 'SUPER_ADMIN'
+  );
+  const totalEmployeesCount = companyEmployees.length;
+  const activeEmployeesCount = companyEmployees.filter((e) => e.status === 'Active' || e.status === 'Probation').length;
+  const onLeaveCount = companyEmployees.filter((e) => e.status === 'On Leave').length;
 
   const now = new Date();
   const sixtyDaysAgo = new Date(now.getTime() - 60 * 24 * 60 * 60 * 1000);
-  const newEmployeesCount = safeEmployees.filter((e) => {
+  const newEmployeesCount = companyEmployees.filter((e) => {
     const join = new Date(e.joiningDate);
     return join >= sixtyDaysAgo;
   }).length;
@@ -2000,6 +2034,11 @@ export function useEmsStore() {
     addEmployee,
     updateEmployee,
     setEmployees,
+    setDepartments,
+    setDesignations,
+    setLocations,
+    setAttendance,
+    setLeaves,
     deactivateEmployee,
     removeEmployeeFromStore,
     addDepartment,

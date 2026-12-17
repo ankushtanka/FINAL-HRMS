@@ -433,6 +433,14 @@ export async function GET(req: NextRequest) {
       return i.status === 'REJECTED' && d.getMonth() === nowMonth && d.getFullYear() === nowYear;
     }).length;
 
+    const processingDurations = allItems
+      .filter((i) => ['APPROVED', 'REJECTED'].includes(i.status) && i.updatedAt)
+      .map((i) => new Date(i.updatedAt as string).getTime() - new Date(i.submittedAt).getTime())
+      .filter((duration) => Number.isFinite(duration) && duration >= 0);
+    const avgProcessingTimeHours = processingDurations.length > 0
+      ? Math.round((processingDurations.reduce((sum, duration) => sum + duration, 0) / processingDurations.length / 3600000) * 10) / 10
+      : 0;
+
     return NextResponse.json({
       success: true,
       data: {
@@ -441,7 +449,7 @@ export async function GET(req: NextRequest) {
           pendingCount,
           approvedThisMonthCount,
           rejectedThisMonthCount,
-          avgProcessingTimeHours: 4.2,
+          avgProcessingTimeHours,
         },
         pagination: {
           total: totalCount,

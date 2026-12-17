@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { ObjectId } from 'mongodb';
 import { INTERN_LEAVE_TYPES, findInternLeaveType, proofMessage } from '@/lib/internMonthlyPolicy';
-import { isInternRecord } from '@/lib/employmentType';
+import { effectiveInternshipEndDate, isInternRecord } from '@/lib/employmentType';
 import { addDaysToIsoDate } from '@/lib/internshipExtension';
 import { connectToDatabase } from '@/lib/mongodb';
 import { getAuthContext, checkPermissions } from '@/lib/auth';
@@ -270,6 +270,16 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ success: false, message: 'End date cannot be prior to start date.' }, { status: 400 });
     }
 
+    if (isIntern) {
+      const internshipEndDate = effectiveInternshipEndDate((emp as any)?.internship);
+      if (internshipEndDate && cleanEndDate > internshipEndDate) {
+        return NextResponse.json(
+          { success: false, code: 'AFTER_INTERNSHIP_END', message: `Leave cannot extend beyond the internship end date (${internshipEndDate}).` },
+          { status: 400 },
+        );
+      }
+    }
+
     // Past date validation
     if (cleanStartDate < todayIST) {
       return NextResponse.json(
@@ -431,7 +441,7 @@ export async function POST(req: NextRequest) {
       const defaultBalances: any = {};
       for (const lt of configuredTypes) {
         const key = lt.name || lt.code;
-        const total = lt.allowanceDays || 12;
+        const total = lt.allowanceDays ?? 12;
         defaultBalances[key] = { total, used: 0, pending: 0, remaining: total };
       }
 
@@ -512,7 +522,7 @@ export async function POST(req: NextRequest) {
     const insertedIdStr = insertRes.insertedId.toString();
 
     // Increment pending balance in leave_balances atomically using $inc
-    if (!isIntern) {
+    if (!isIntern && !isUnpaid) {
       await db.collection('leave_balances').updateOne(
         { organizationId: orgId, employeeId: targetEmpId, year: currentYear },
         { $inc: { [`balances.${typeKey}.pending`]: durationDays }, $set: { updatedAt: now } }
