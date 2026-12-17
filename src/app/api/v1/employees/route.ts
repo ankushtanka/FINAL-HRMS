@@ -17,6 +17,7 @@ import {
   type InternshipDetails,
 } from '@/lib/employmentType';
 import type { EmploymentType } from '@/types/admin';
+import { deactivateCompletedInterns } from '@/lib/internshipLifecycle';
 
 export const dynamic = 'force-dynamic';
 
@@ -39,6 +40,11 @@ export async function GET(req: NextRequest) {
 
     const { db } = await connectToDatabase();
     const orgId = auth.organizationId;
+    if (orgId) {
+      await deactivateCompletedInterns(db, orgId, getISTDateString(new Date())).catch((error) =>
+        console.warn('[Employees] Internship lifecycle sync skipped:', error),
+      );
+    }
 
     if (searchParams.get('managerOptions') === '1') {
       const access = checkPermissions(auth, ['HR', 'ADMIN', 'SUPER_ADMIN']);

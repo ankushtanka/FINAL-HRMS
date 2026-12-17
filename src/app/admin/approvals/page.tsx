@@ -41,7 +41,7 @@ export default function UnifiedApprovalsPage() {
     pendingCount: 0,
     approvedThisMonthCount: 0,
     rejectedThisMonthCount: 0,
-    avgProcessingTimeHours: 4.2,
+    avgProcessingTimeHours: 0,
   });
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);

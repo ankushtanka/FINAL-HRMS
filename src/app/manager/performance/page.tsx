@@ -452,7 +452,7 @@ export default function ManagerPerformancePage() {
           <div className="mt-3">
             <div className="flex items-baseline gap-1">
               <span className="text-2xl font-black text-slate-900 tracking-tight">
-                {(kpis.averagePerformanceScore || 4.2).toFixed(1)}
+                {(kpis.averagePerformanceScore ?? 0).toFixed(1)}
               </span>
               <span className="text-xs font-semibold text-slate-400">/ 5.0</span>
             </div>

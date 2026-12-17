@@ -61,7 +61,7 @@ export async function GET(req: NextRequest) {
 
       for (const lt of leaveTypeConfigs) {
         const key = lt.name || lt.code;
-        const total = lt.allowanceDays || 12;
+        const total = lt.allowanceDays ?? 12;
         defaultBalances[key] = {
           code: lt.code,
           name: lt.name,
@@ -92,7 +92,7 @@ export async function GET(req: NextRequest) {
       for (const lt of leaveTypeConfigs) {
         const key = lt.name || lt.code;
         if (!balances[key]) {
-          const total = lt.allowanceDays || 12;
+          const total = lt.allowanceDays ?? 12;
           balances[key] = {
             code: lt.code,
             name: lt.name,

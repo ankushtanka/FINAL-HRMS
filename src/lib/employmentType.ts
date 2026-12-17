@@ -226,3 +226,29 @@ export function effectiveInternshipEndDate(details?: Partial<InternshipDetails> 
   if (!details) return null;
   return details.extendedEndDate || details.endDate || null;
 }
+
+/** True when an intern's effective internship end date has passed. */
+export function isCompletedIntern(
+  emp: { employmentType?: unknown; status?: unknown; role?: unknown; internship?: Partial<InternshipDetails> | null } | null | undefined,
+  today: string,
+): boolean {
+  if (!isInternRecord(emp) || !isValidIsoDate(today)) return false;
+  const endDate = effectiveInternshipEndDate(emp?.internship);
+  return Boolean(endDate && isValidIsoDate(endDate) && endDate < today);
+}
+
+/** Platform accounts must never be counted as company employees or processed in HR runs. */
+export function isPlatformAccount(emp: { role?: unknown } | null | undefined): boolean {
+  const role = String(emp?.role || '').trim().toUpperCase().replace(/[\s-]+/g, '_');
+  return role === 'SUPER_ADMIN' || role === 'SUPERADMIN';
+}
+
+/** Shared exclusion rule for attendance alerts, check-in and payroll processing. */
+export function isExcludedFromOperationalProcessing(
+  emp: { role?: unknown; status?: unknown; employmentStatus?: unknown; employmentType?: unknown; internship?: Partial<InternshipDetails> | null } | null | undefined,
+  today: string,
+): boolean {
+  if (!emp || isPlatformAccount(emp) || isCompletedIntern(emp, today)) return true;
+  const status = String(emp.status ?? emp.employmentStatus ?? '').trim().toLowerCase();
+  return ['inactive', 'terminated', 'former employee', 'resigned', 'offboarded', 'suspended'].includes(status);
+}

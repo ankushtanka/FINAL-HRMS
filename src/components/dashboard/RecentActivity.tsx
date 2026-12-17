@@ -1,12 +1,37 @@
 'use client';
 
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { useEmsStore } from '@/store/emsStore';
 import { Activity, Clock, Inbox } from 'lucide-react';
 
 export const RecentActivity: React.FC = () => {
   const { state } = useEmsStore();
-  const activities = state.activities || [];
+  const [auditActivities, setAuditActivities] = useState<any[] | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch('/api/v1/audit-logs?limit=20')
+      .then((response) => response.ok ? response.json() : Promise.reject(new Error('Audit feed unavailable')))
+      .then((json) => {
+        if (!cancelled && json.success && Array.isArray(json.data)) setAuditActivities(json.data);
+      })
+      .catch(() => {
+        if (!cancelled) setAuditActivities([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const activities = auditActivities !== null
+    ? auditActivities.map((item) => ({
+        id: item.id,
+        user: item.performedByName || item.performedBy || 'System',
+        action: item.action,
+        timestamp: new Date(item.timestamp).toLocaleString(),
+        avatar: '',
+      }))
+    : (state.activities || []);
 
   return (
     <div className="flex h-full w-full flex-col rounded-xl border border-[#F0E4D6] bg-white p-5 shadow-xs transition-all hover:shadow-sm">

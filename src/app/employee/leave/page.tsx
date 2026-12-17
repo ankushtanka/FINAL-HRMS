@@ -278,7 +278,7 @@ export default function EmployeeLeavePage() {
         id: `lt-${name.toLowerCase().replace(/[^a-z0-9]/g, '-')}`,
         name,
         code: name.substring(0, 3).toUpperCase(),
-        allowanceDays: balances[name]?.total || 12,
+        allowanceDays: balances[name]?.total ?? 12,
         isPaid: !name.toLowerCase().includes('unpaid') && !name.toLowerCase().includes('lop'),
       }));
     }
@@ -827,7 +827,7 @@ export default function EmployeeLeavePage() {
                             );
                           }
                           const remainingDays = balances[t.name]?.remaining;
-                          const balanceNotice = remainingDays !== undefined ? `${remainingDays} days left` : `${t.allowanceDays || 12} days/yr`;
+                          const balanceNotice = remainingDays !== undefined ? `${remainingDays} days left` : `${t.allowanceDays ?? 12} days/yr`;
                           return (
                             <option key={t.id || t.name} value={t.name}>
                               {t.name} ({balanceNotice} • {t.isPaid ? 'Paid' : 'Unpaid'})

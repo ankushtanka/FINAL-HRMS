@@ -6,7 +6,7 @@ import { createNotification } from '@/lib/notifications/notificationService';
 import { ObjectId } from 'mongodb';
 import { applyInternLeaveLimitForRange, isExamLeave } from '@/lib/internMonthlyPolicy';
 import { writeExtensions } from '@/lib/internshipExtension';
-import { isInternRecord } from '@/lib/employmentType';
+import { effectiveInternshipEndDate, isInternRecord } from '@/lib/employmentType';
 import { getISTDateString } from '@/lib/dateUtils';
 import { formatLeaveDurationText, reconcileAttendanceForLeaveRange, checkIsSelfApproval } from '@/lib/leaveUtils';
 
@@ -183,6 +183,15 @@ export async function PATCH(req: NextRequest, { params }: { params: { id: string
     // Intern exam leave is decided by HR / Admin, not by the mentor
     const leaveEmployee: any = await db.collection('employees').findOne({ organizationId: orgId, employeeId: empId });
     const isInternLeave = leaveDoc.isIntern === true || isInternRecord(leaveEmployee);
+    if (normalizedStatus === 'Approved' && isInternLeave) {
+      const internshipEndDate = effectiveInternshipEndDate(leaveEmployee?.internship);
+      if (internshipEndDate && String(leaveDoc.endDate || leaveDoc.startDate) > internshipEndDate) {
+        return NextResponse.json(
+          { success: false, code: 'AFTER_INTERNSHIP_END', message: `Leave cannot be approved beyond the internship end date (${internshipEndDate}).` },
+          { status: 400 },
+        );
+      }
+    }
     if (
       (normalizedStatus === 'Approved' || normalizedStatus === 'Rejected') &&
       auth.role === 'MANAGER' &&
@@ -194,8 +203,15 @@ export async function PATCH(req: NextRequest, { params }: { params: { id: string
         { status: 403 }
       );
     }
-    // Interns have no yearly balance (new intern leaves never add to it)
-    const skipBalance = leaveDoc.isIntern === true;
+    // Interns use their monthly policy. Unpaid leave does not consume a paid balance.
+    const leaveTypeConfig: any = await db.collection('leave_types').findOne({
+      organizationId: orgId,
+      $or: [{ name: leaveType }, { code: leaveType }],
+    });
+    const isUnpaidLeave = Boolean(
+      leaveTypeConfig && (leaveTypeConfig.isPaid === false || leaveTypeConfig.isPaid === 'false')
+    ) || /unpaid|lop|without pay/i.test(String(leaveType));
+    const skipBalance = leaveDoc.isIntern === true || isUnpaidLeave;
 
     // -------------------------------------------------------------
     // SECURITY CHECK 3: MANAGER TEAM SCOPE RESTRICTIONS
@@ -234,6 +250,24 @@ export async function PATCH(req: NextRequest, { params }: { params: { id: string
       }
       if (currentStatus !== 'Pending') {
         return NextResponse.json({ success: false, message: `Cannot approve leave request in "${currentStatus}" state.` }, { status: 400 });
+      }
+
+      if (!skipBalance) {
+        const approvalBalance: any = await db.collection('leave_balances').findOne({
+          organizationId: orgId,
+          employeeId: empId,
+          year: currentYear,
+        });
+        const approvalTypeKey = Object.keys(approvalBalance?.balances || {}).find(
+          (key) => key.toLowerCase() === String(leaveType).toLowerCase()
+        ) || leaveType;
+        const category = approvalBalance?.balances?.[approvalTypeKey];
+        if (!category || Number(category.pending || 0) < durationDays || Number(category.remaining || 0) < durationDays) {
+          return NextResponse.json(
+            { success: false, code: 'INSUFFICIENT_LEAVE_BALANCE', message: `Cannot approve this request because the available ${leaveType} balance is no longer sufficient.` },
+            { status: 409 },
+          );
+        }
       }
 
       // ATOMIC UPDATE PRECONDITION (status MUST still be Pending in DB)
