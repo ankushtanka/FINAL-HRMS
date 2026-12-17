@@ -9,6 +9,7 @@ import {
   parseDateInput,
 } from '@/lib/dateUtils';
 import { loadAttendanceRules } from '@/lib/geo';
+import { isExcludedFromOperationalProcessing } from '@/lib/employmentType';
 
 export type AlertType = 'LATE_ARRIVAL' | 'ABSENT' | 'MISSED_CHECKOUT' | 'EARLY_DEPARTURE';
 export type AlertStatus = 'PENDING' | 'SENT' | 'READ' | 'RESOLVED';
@@ -103,15 +104,17 @@ export function formatDurationMinutes(minutes: number): string {
 /**
  * Checks if targetDate is a Sunday (standard weekly off)
  */
-export function isWeeklyOff(dateStr: string): boolean {
+export function isWeeklyOff(dateStr: string, workingDaysPerWeek = 5): boolean {
   try {
     const parts = dateStr.split('-');
     if (parts.length === 3) {
       const year = parseInt(parts[0], 10);
       const month = parseInt(parts[1], 10) - 1;
-      const day = parseInt(parts[2], 10);
-      const d = new Date(year, month, day);
-      return d.getDay() === 0; // Sunday
+      const calendarDay = parseInt(parts[2], 10);
+      const d = new Date(year, month, calendarDay);
+      const weekday = d.getDay();
+      // The settings UI supports 5-day (Mon-Fri) and 6-day (Mon-Sat) weeks.
+      return workingDaysPerWeek >= 6 ? weekday === 0 : weekday === 0 || weekday === 6;
     }
   } catch {}
   return false;
@@ -364,7 +367,8 @@ export async function detectAttendanceAlerts(options?: {
   const cutoffMins = parseTimeToMinutes(absentCutoffTime) || 690;  // 11:30 AM
 
   // 2. Check if targetDate is Sunday or Holiday
-  const isSunday = isWeeklyOff(targetDate);
+  const workingDaysPerWeek = Number(attRules.workingDaysPerWeek) >= 6 ? 6 : 5;
+  const isWeeklyOffDay = isWeeklyOff(targetDate, workingDaysPerWeek);
   let isHoliday = false;
 
   const holidayDoc = await db.collection('holidays').findOne({
@@ -384,7 +388,8 @@ export async function detectAttendanceAlerts(options?: {
     employeeQuery.organizationId = orgId;
   }
 
-  const employees = await db.collection('employees').find(employeeQuery).toArray();
+  const employees = (await db.collection('employees').find(employeeQuery).toArray())
+    .filter((employee) => !isExcludedFromOperationalProcessing(employee as any, todayIST));
 
   // 4. Query Attendance Records for targetDate
   const attendanceQuery: any = { date: targetDate };
@@ -475,7 +480,7 @@ export async function detectAttendanceAlerts(options?: {
     // Condition: Non-holiday, non-weekly-off, not on approved leave, and no check-in recorded.
     // If targetDate is today: only flag if current time is past cutoff time (e.g. 11:30 AM).
     // If targetDate is in past: flag since whole day passed without check-in.
-    const isWorkingDay = !isSunday && !isHoliday && !isOnApprovedLeave;
+    const isWorkingDay = !isWeeklyOffDay && !isHoliday && !isOnApprovedLeave;
     const canCheckAbsence = isPastDate || (isTargetToday && currentMinutesIST >= cutoffMins);
 
     if (isWorkingDay && !hasCheckIn && canCheckAbsence) {
@@ -539,6 +544,18 @@ export async function detectAttendanceAlerts(options?: {
       const message = `Employee checked in at ${checkInVal} but failed to record a check-out before shift closure.`;
 
       if (!options?.dryRun) {
+        // A punch without a checkout must not remain displayed as a full Present day
+        // with zero hours after the shift has closed.
+        await db.collection('attendance').updateOne(
+          { organizationId: empOrgId, employeeId: empId, date: targetDate },
+          {
+            $set: {
+              status: 'Half Day',
+              attendanceReviewRequired: true,
+              updatedAt: now,
+            },
+          },
+        );
         const created = await createAttendanceAlert(db, {
           organizationId: empOrgId,
           employeeId: empId,

@@ -3,6 +3,9 @@ import { ObjectId } from 'mongodb';
 import { connectToDatabase } from '@/lib/mongodb';
 import { getAuthContext, checkPermissions } from '@/lib/auth';
 import { logAuditEvent } from '@/lib/audit';
+import { isExcludedFromOperationalProcessing, isInternRecord } from '@/lib/employmentType';
+import { deactivateCompletedInterns } from '@/lib/internshipLifecycle';
+import { getISTDateString } from '@/lib/dateUtils';
 
 export const dynamic = 'force-dynamic';
 
@@ -202,12 +205,22 @@ export async function POST(req: NextRequest) {
 
     const { db } = await connectToDatabase();
     const orgId = auth.organizationId;
-    const employeeQuery: any = { organizationId: orgId, status: { $nin: ['Terminated', 'Former Employee', 'Inactive'] } };
+    await deactivateCompletedInterns(db, orgId, getISTDateString(new Date())).catch((error) =>
+      console.warn('[Payroll] Internship lifecycle sync skipped:', error),
+    );
+    const employeeQuery: any = {
+      organizationId: orgId,
+      status: { $nin: ['Terminated', 'Former Employee', 'Inactive', 'Resigned', 'Offboarded', 'Suspended'] },
+      role: { $nin: ['SUPER_ADMIN', 'Super Admin'] },
+    };
     if (Array.isArray(body.employeeIds) && body.employeeIds.length > 0) {
       employeeQuery.employeeId = { $in: body.employeeIds };
     }
-    const employees = await db.collection('employees').find(employeeQuery).limit(5001).toArray();
-    if (employees.length > 5000) {
+    const queriedEmployees = await db.collection('employees').find(employeeQuery).limit(5001).toArray();
+    const employees = queriedEmployees.filter((employee: any) =>
+      !isInternRecord(employee) && !isExcludedFromOperationalProcessing(employee, getISTDateString(new Date())),
+    );
+    if (queriedEmployees.length > 5000) {
       return NextResponse.json({ success: false, message: 'Select at most 1,000 employees or split the payroll run into smaller batches.' }, { status: 413 });
     }
     if (employees.length === 0) {
@@ -490,10 +503,21 @@ export async function POST(req: NextRequest) {
       const overtimePay = Math.round(overtimeHours * overtimeRate);
       const grossSalary = basic + hra + conveyance + medical + specialAllowance + otherAllowances + overtimePay + bonus;
       const lopDeduction = lopDays > 0 ? Math.round((basic / workingDays) * lopDays) : 0;
-      const pf = deductPf && pfPercent > 0 ? Math.round(basic * (pfPercent / 100)) : 0;
-      const pt = ptAmount;
+      // Employee salary assignments may override the organization defaults. Interns are
+      // kept out of the default PF deduction until an explicit PF-eligible policy exists.
+      const employeePfEnabled = validAssignment.pfEnabled !== undefined ? validAssignment.pfEnabled !== false : true;
+      const employeePfPercent = validAssignment.pfPercent !== undefined ? Number(validAssignment.pfPercent) : pfPercent;
+      const employeePtEnabled = validAssignment.ptEnabled !== undefined ? validAssignment.ptEnabled !== false : true;
+      const employeePtAmount = validAssignment.ptAmount !== undefined ? Number(validAssignment.ptAmount) : ptAmount;
+      const employeeTdsPercent = validAssignment.tdsPercent !== undefined ? Number(validAssignment.tdsPercent) : tdsPercent;
+      const pf = deductPf && employeePfEnabled && !isInternRecord(employee as any) && employeePfPercent > 0
+        ? Math.round(basic * (employeePfPercent / 100))
+        : 0;
+      const pt = employeePtEnabled && Number.isFinite(employeePtAmount) ? employeePtAmount : 0;
       const taxEnabled = payrollSettings.taxDeductionEnabled !== false;
-      const tds = taxEnabled && tdsPercent > 0 ? Math.round(grossSalary * (tdsPercent / 100)) : 0;
+      const tds = taxEnabled && Number.isFinite(employeeTdsPercent) && employeeTdsPercent > 0
+        ? Math.round(grossSalary * (employeeTdsPercent / 100))
+        : 0;
       const esi = deductEsi && esiPercent > 0 ? Math.round(grossSalary * (esiPercent / 100)) : 0;      
       const otherDeductions = 0;
       const totalDeductions = lopDeduction + pf + pt + tds + esi + otherDeductions;

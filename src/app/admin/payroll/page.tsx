@@ -154,7 +154,7 @@ export default function PayrollPage() {
   const [overtimeRate, setOvertimeRate] = useState(state.payrollSettings?.overtimeRatePerHour || 250);
   const [pfDefault, setPfDefault] = useState(state.payrollSettings?.pfDefaultPercent || 12);
   const [ptDefault, setPtDefault] = useState(state.payrollSettings?.ptDefaultAmount || 200);
-  const [tdsDefault, setTdsDefault] = useState(state.payrollSettings?.tdsDefaultPercent || 10);
+  const [tdsDefault, setTdsDefault] = useState(state.payrollSettings?.tdsDefaultPercent ?? 0);
 
   const showToast = (msg: string) => {
     setToastMessage(msg);

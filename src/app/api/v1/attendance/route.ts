@@ -20,7 +20,8 @@ import { parseGeo } from '@/lib/geo';
 import { sendEmail } from '@/lib/mailer';
 import { applyWorkReportTaskUpdates } from '@/lib/taskReviews';
 import { validateWorkReportPayload, type TaskUpdateItem } from '@/types/dailyTasks';
-import { isInternRecord } from '@/lib/employmentType';
+import { isExcludedFromOperationalProcessing, isInternRecord } from '@/lib/employmentType';
+import { deactivateCompletedInterns } from '@/lib/internshipLifecycle';
 import { getShiftTimeSlots } from '@/lib/leaveUtils';
 import {
   checkOfficeLocation,
@@ -58,6 +59,9 @@ export async function GET(req: NextRequest) {
 
     const { db } = await connectToDatabase();
     const orgId = auth.organizationId;
+    await deactivateCompletedInterns(db, orgId, getISTDateString(new Date())).catch((error) =>
+      console.warn('[Attendance] Internship lifecycle sync skipped:', error),
+    );
     startAttendanceAlertsCronJob();
 
     const { searchParams } = new URL(req.url);
@@ -224,12 +228,21 @@ export async function POST(req: NextRequest) {
 
     const { db, client } = await connectToDatabase();
     const orgId = auth.organizationId;
+    await deactivateCompletedInterns(db, orgId, today).catch((error) =>
+      console.warn('[Attendance] Internship lifecycle sync skipped:', error),
+    );
     const targetEmployee = await db.collection('employees').findOne({
       organizationId: orgId,
       $or: [{ employeeId: targetEmpId }, { id: targetEmpId }],
     });
     if (!targetEmployee) {
       return NextResponse.json({ success: false, message: 'Employee was not found in your organization.' }, { status: 404 });
+    }
+    if (isExcludedFromOperationalProcessing(targetEmployee as any, today) && (isClockAction || targetDate === today)) {
+      return NextResponse.json(
+        { success: false, code: 'EMPLOYEE_NOT_ACTIVE', message: 'This employee is not active for attendance processing.' },
+        { status: 400 },
+      );
     }
     if (auth.role === 'MANAGER' && !isClockAction && targetEmpId !== auth.employeeId) {
       const isTeamMember = targetEmployee.managerId === auth.employeeId || targetEmployee.reportingTo === auth.employeeId;
@@ -340,8 +353,9 @@ export async function POST(req: NextRequest) {
           ? { ...attRules, workStartTime: getShiftTimeSlots(attRules).secondHalf.startTime }
           : attRules;
       const isLate = isLateCheckIn(lateRules, nowTimeStr);
-      // A check-in after 11:30 AM IST counts as a half day, regardless of work mode.
-      const afterHalfDayCutoff = (parseTimeToMinutes(nowTimeStr) ?? 0) > 11 * 60 + 30;
+      // A check-in after the configured absence cutoff counts as a half day.
+      const halfDayCutoff = parseTimeToMinutes(attRules.cutoffTime || attRules.absentCutoffTime || '11:30 AM') ?? 11 * 60 + 30;
+      const afterHalfDayCutoff = (parseTimeToMinutes(nowTimeStr) ?? 0) > halfDayCutoff;
       const calculatedStatus = halfDayLeave || afterHalfDayCutoff
         ? 'Half Day'
         : workMode === 'WFH'
@@ -434,7 +448,11 @@ export async function POST(req: NextRequest) {
         }
       }
 
-      let message = isLate ? `Checked in at ${nowTimeStr} (marked Late).` : `Checked in at ${nowTimeStr}.`;
+      let message = calculatedStatus === 'Half Day'
+        ? `Checked in at ${nowTimeStr} (marked Half Day).`
+        : isLate
+          ? `Checked in at ${nowTimeStr} (marked Late).`
+          : `Checked in at ${nowTimeStr}.`;
       if (halfDayLeave) message = `${message} Half-day leave today (${halfDaySession === 'FIRST_HALF' ? 'first half' : 'second half'}).`;
       if (workMode === 'OFFICE' && officeName) message = `${message} Location: ${officeName}.`;      if (workMode === 'WFH') {
         message = wfhStatus === 'APPROVED'
@@ -543,6 +561,17 @@ export async function POST(req: NextRequest) {
         workSummary,
         updatedAt: now,
       };
+
+      const halfDayThresholdHours = Number(attRules.halfDayThresholdHours) || 4;
+      if (hoursWorked < halfDayThresholdHours) {
+        updateData.status = 'Half Day';
+      } else if (existingToday.status === 'Work From Home' || existingToday.workMode === 'WFH') {
+        updateData.status = 'Work From Home';
+      } else if (existingToday.status === 'Late' || existingToday.isLate) {
+        updateData.status = 'Late';
+      } else {
+        updateData.status = 'Present';
+      }
 
       const attendance = db.collection('attendance');
       const key = { organizationId: orgId, employeeId: targetEmpId, date: targetDate };

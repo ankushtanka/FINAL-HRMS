@@ -509,6 +509,48 @@ if (
       { projection: { password: 0, passwordHash: 0, salt: 0, otp: 0 } }
     );
 
+    // Keep denormalized names and organization labels in historical records aligned
+    // with the employee master profile instead of leaving stale display values behind.
+    if (updated?.employeeId) {
+      const employeeName = `${updated.firstName || ''} ${updated.lastName || ''}`.trim() || updated.name || updated.employeeId;
+      const sharedSet = {
+        employeeName,
+        department: updated.department || 'General',
+        designation: updated.designation || 'Staff',
+        ...(updated.avatar ? { avatar: updated.avatar } : {}),
+      };
+      await Promise.all([
+        db.collection('leaves').updateMany(
+          { organizationId: targetOrgId, employeeId: updated.employeeId },
+          { $set: sharedSet },
+        ),
+        db.collection('attendance').updateMany(
+          { organizationId: targetOrgId, employeeId: updated.employeeId },
+          { $set: sharedSet },
+        ),
+        db.collection('wfh_requests').updateMany(
+          { organizationId: targetOrgId, employeeId: updated.employeeId },
+          { $set: sharedSet },
+        ),
+        db.collection('attendance_alerts').updateMany(
+          { organizationId: targetOrgId, employeeId: updated.employeeId },
+          { $set: sharedSet },
+        ),
+        db.collection('payroll_records').updateMany(
+          { organizationId: targetOrgId, employeeId: updated.employeeId },
+          { $set: { employeeName } },
+        ),
+        db.collection('salary_assignments').updateMany(
+          { organizationId: targetOrgId, employeeId: updated.employeeId },
+          { $set: { employeeName } },
+        ),
+        db.collection('performance_reviews').updateMany(
+          { organizationId: targetOrgId, employeeId: updated.employeeId },
+          { $set: { employeeName, department: updated.department || 'General', avatar: updated.avatar || '' } },
+        ),
+      ]);
+    }
+
     return NextResponse.json({
       success: true,
       message: 'Employee updated successfully.',

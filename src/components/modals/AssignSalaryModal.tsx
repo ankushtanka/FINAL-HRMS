@@ -65,7 +65,7 @@ export const AssignSalaryModal: React.FC<AssignSalaryModalProps> = ({
       setBonus(editingAssignment.bonus || 0);
       setPfEnabled(editingAssignment.pfEnabled);
       setPtEnabled(editingAssignment.ptEnabled);
-      setTdsPercent(editingAssignment.tdsPercent || 10);
+      setTdsPercent(editingAssignment.tdsPercent ?? 0);
       setEffectiveDate(editingAssignment.effectiveDate || '2026-01-01');
       setChangeReason(editingAssignment.revisionReason || 'Salary structure updated');
     } else if (selectedEmployee) {
@@ -151,6 +151,13 @@ export const AssignSalaryModal: React.FC<AssignSalaryModalProps> = ({
           panNumber: panNumber.trim(),
           pfNo: pfNo.trim(),
           pfUan: pfUan.trim(),
+          pfEnabled,
+          pfPercent: Number(state.payrollSettings?.pfDefaultPercent ?? 12),
+          ptEnabled,
+          ptAmount: Number(state.payrollSettings?.ptDefaultAmount ?? 200),
+          tdsPercent: Number(tdsPercent) || 0,
+          esiEnabled: false,
+          esiPercent: 0,
           effectiveFrom: effectiveDate,
         }),
       });

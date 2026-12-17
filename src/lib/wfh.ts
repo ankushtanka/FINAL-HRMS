@@ -12,6 +12,7 @@ import type { Db } from 'mongodb';
 import { createNotification } from '@/lib/notifications/notificationService';
 import { extendInternship } from '@/lib/internshipExtension';
 import { isInternRecord, isValidIsoDate } from '@/lib/employmentType';
+import { isReportingManager } from '@/lib/reportingManager';
 import { INTERN_MONTHLY_WFH_LIMIT, applyInternWfhLimit } from '@/lib/internMonthlyPolicy';
 
 export const WFH_REJECT_EXTENSION_DAYS = 2;
@@ -59,13 +60,20 @@ export async function createWfhRequest(
   const { organizationId, employee, date, reason, source, requestedBy } = params;
   const now = params.now || new Date();
   const employeeName = `${employee.firstName || ''} ${employee.lastName || ''}`.trim() || employee.name || employee.employeeId;
+  const proposedManagerId = employee.managerId || employee.reportingTo || '';
+  const proposedManager = proposedManagerId
+    ? await db.collection('employees').findOne({ organizationId, employeeId: proposedManagerId }, {
+        projection: { employeeId: 1, role: 1, status: 1, employmentStatus: 1, employmentType: 1 },
+      })
+    : null;
+  const managerId = isReportingManager(proposedManager as any) ? proposedManagerId : '';
   const doc: Record<string, any> = {
     organizationId,
     employeeId: employee.employeeId,
     employeeName,
     department: employee.department || '',
     designation: employee.designation || '',
-    managerId: employee.managerId || employee.reportingTo || '',
+    managerId,
     isIntern: isInternRecord(employee),
     date,
     reason,

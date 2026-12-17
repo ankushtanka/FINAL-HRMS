@@ -12,41 +12,40 @@ import {
 } from 'recharts';
 import { useEmsStore } from '@/store/emsStore';
 import { UserX, CheckCircle2, XCircle, Clock, Calendar } from 'lucide-react';
+import { getISTDateString } from '@/lib/dateUtils';
 
 export const AttendanceOverview: React.FC = () => {
   const { state, totalEmployeesCount } = useEmsStore();
 
-  const presentCount = state.attendance.filter((a) => a.status === 'Present').length;
-  const absentCount = state.attendance.filter((a) => a.status === 'Absent').length;
-  const lateCount = state.attendance.filter((a) => a.status === 'Late').length;
-  const onLeaveCount = state.attendance.filter((a) => a.status === 'On Leave').length;
+  const today = getISTDateString(new Date());
+  const todayAttendance = state.attendance.filter((a) => a.date === today);
+  const presentCount = todayAttendance.filter((a) => a.status === 'Present').length;
+  const absentCount = todayAttendance.filter((a) => a.status === 'Absent').length;
+  const lateCount = todayAttendance.filter((a) => a.status === 'Late').length;
+  const onLeaveCount = todayAttendance.filter((a) => a.status === 'On Leave').length;
+  const attendedCount = todayAttendance.filter((a) => ['Present', 'Late', 'Half Day', 'Work From Home', 'WFH'].includes(a.status)).length;
 
   const total = totalEmployeesCount > 0 ? totalEmployeesCount : state.attendance.length;
-  const presentPercentage = total > 0 ? ((presentCount / total) * 100).toFixed(1) : '0.0';
+  const presentPercentage = total > 0 ? ((attendedCount / total) * 100).toFixed(1) : '0.0';
 
   // 7-day trend data (Mon - Sun / Past 6 days + Today)
   const weeklyData = useMemo(() => {
-    const days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Today'];
-    const currentDayIdx = 6;
-
-    return days.map((day, idx) => {
-      const isToday = idx === currentDayIdx;
-      // Synthesize realistic or actual daily attendance counts
-      const rate = isToday
-        ? presentCount > 0 ? (presentCount / (total || 1)) : 0.88
-        : 0.82 + (idx * 0.02) % 0.14;
-      const count = isToday ? presentCount : Math.round(rate * (total || 25));
-
+    return Array.from({ length: 7 }, (_, index) => {
+      const date = new Date();
+      date.setDate(date.getDate() - (6 - index));
+      const dateKey = getISTDateString(date);
+      const entries = state.attendance.filter((a) => a.date === dateKey);
+      const count = entries.filter((a) => ['Present', 'Late', 'Half Day', 'Work From Home', 'WFH'].includes(a.status)).length;
       return {
-        day,
-        count: count > 0 ? count : (isToday ? 0 : 20 + idx),
-        isToday,
-        maxTrack: total > 0 ? total : 30,
+        day: index === 6 ? 'Today' : new Intl.DateTimeFormat('en-US', { weekday: 'short', timeZone: 'Asia/Kolkata' }).format(date),
+        count,
+        isToday: index === 6,
+        maxTrack: total,
       };
     });
-  }, [presentCount, total]);
+  }, [state.attendance, total]);
 
-  const hasAnyData = total > 0 || state.attendance.length > 0;
+  const hasAnyData = state.attendance.length > 0;
 
   return (
     <div className="flex h-full w-full flex-col justify-between rounded-xl border border-[#F0E4D6] bg-white p-5 shadow-xs transition-all hover:shadow-sm">

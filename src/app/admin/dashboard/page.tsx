@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { AdminLayout } from '@/components/layout/AdminLayout';
 import { WelcomeSection } from '@/components/dashboard/WelcomeSection';
 import { QuickActionBar } from '@/components/dashboard/QuickActionBar';
@@ -21,6 +21,7 @@ import { CreateAnnouncementModal } from '@/components/modals/CreateAnnouncementM
 import { AddLeaveTypeModal } from '@/components/modals/AddLeaveTypeModal';
 
 import { Database, Trash2, RefreshCw, CheckCircle2 } from 'lucide-react';
+import { getISTDateString } from '@/lib/dateUtils';
 
 export default function AdminDashboardPage() {
   const {
@@ -37,7 +38,56 @@ export default function AdminDashboardPage() {
     addLeaveType,
     clearSeedData,
     resetToDemoData,
+    setEmployees,
+    setDepartments,
+    setDesignations,
+    setLocations,
+    setAttendance,
+    setLeaves,
   } = useEmsStore();
+
+  // The store action functions are recreated by the lightweight store hook; this
+  // hydration intentionally runs once when the dashboard mounts.
+  useEffect(() => {
+    let cancelled = false;
+    const loadDashboardData = async () => {
+      const today = getISTDateString(new Date());
+      const from = getISTDateString(new Date(Date.now() - 6 * 24 * 60 * 60 * 1000));
+      const responses = await Promise.allSettled([
+        fetch('/api/v1/employees?limit=1000'),
+        fetch('/api/v1/organization'),
+        fetch(`/api/v1/attendance?from=${from}&to=${today}&limit=1000`),
+        fetch('/api/v1/leave?limit=100'),
+      ]);
+      if (cancelled) return;
+
+      const [employeesRes, organizationRes, attendanceRes, leaveRes] = responses;
+      if (employeesRes.status === 'fulfilled' && employeesRes.value.ok) {
+        const json = await employeesRes.value.json();
+        if (json.success && Array.isArray(json.data)) setEmployees(json.data as any);
+      }
+      if (organizationRes.status === 'fulfilled' && organizationRes.value.ok) {
+        const json = await organizationRes.value.json();
+        const data = json?.data || {};
+        if (Array.isArray(data.departments)) setDepartments(data.departments as any);
+        if (Array.isArray(data.designations)) setDesignations(data.designations as any);
+        if (Array.isArray(data.locations)) setLocations(data.locations as any);
+      }
+      if (attendanceRes.status === 'fulfilled' && attendanceRes.value.ok) {
+        const json = await attendanceRes.value.json();
+        if (json.success && Array.isArray(json.data)) setAttendance(json.data as any);
+      }
+      if (leaveRes.status === 'fulfilled' && leaveRes.value.ok) {
+        const json = await leaveRes.value.json();
+        if (json.success && Array.isArray(json.data?.leaves)) setLeaves(json.data.leaves as any);
+      }
+    };
+    loadDashboardData().catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // Modals state
   const [isAddEmpOpen, setIsAddEmpOpen] = useState(false);
