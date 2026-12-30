@@ -7,7 +7,7 @@ import { getSecurityConfig, checkAccountLockout, recordFailedLogin, recordSucces
 import { createNotification } from '@/lib/notifications/notificationService';
 import { sendOtpEmail } from '@/lib/email';
 import { IS_DEMO_MODE, DEMO_ACCOUNTS } from '@/lib/demoConfig';
-import { normalizeRole } from '@/lib/roleUtils';
+import { matchesLoginPortal, normalizeRole } from '@/lib/roleUtils';
 
 export const dynamic = 'force-dynamic';
 
@@ -27,7 +27,7 @@ export async function POST(req: NextRequest) {
   try {
     authStep = 'PARSE_BODY';
     const body = await req.json();
-    const { identifier, password, rememberMe } = body;
+    const { identifier, password, rememberMe, portalRole } = body;
 
     if (!identifier || !password) {
       return NextResponse.json(
@@ -152,6 +152,14 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    // A role-specific link is only an additional gate. The account's stored role remains authoritative.
+    if (!matchesLoginPortal(userDoc.role || 'EMPLOYEE', portalRole)) {
+      return NextResponse.json(
+        { success: false, message: 'This account is not eligible to sign in through this role-specific link.' },
+        { status: 403 }
+      );
+    }
+
     authStep = 'SECURITY_CONFIG';
     const secConfig = await getSecurityConfig(db);
     const userRoleStr = (userDoc.role || 'EMPLOYEE').toUpperCase();
@@ -181,6 +189,7 @@ export async function POST(req: NextRequest) {
       // Insert securely hashed 2FA token into auth_otp_tokens
       await db.collection('auth_otp_tokens').insertOne({
         purpose: '2FA',
+        portalRole: portalRole || null,
         userId: userDoc.id || userDoc._id.toString(),
         email: cleanEmail,
         twoFactorToken,

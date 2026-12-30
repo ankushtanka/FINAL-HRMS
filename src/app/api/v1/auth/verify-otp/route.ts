@@ -3,7 +3,7 @@ import { connectToDatabase } from '@/lib/mongodb';
 import { generateSecureToken, hashToken } from '@/lib/cryptoAuth';
 import { logAuditEvent } from '@/lib/audit';
 import { signSessionToken } from '@/lib/auth';
-import { normalizeRole } from '@/lib/roleUtils';
+import { matchesLoginPortal, normalizeRole } from '@/lib/roleUtils';
 
 export const dynamic = 'force-dynamic';
 
@@ -184,6 +184,14 @@ export async function POST(req: NextRequest) {
       return NextResponse.json(
         { success: false, message: 'Authenticated user record not found.' },
         { status: 404 }
+      );
+    }
+
+    // Keep the portal restriction attached to the one-time token, including 2FA flows.
+    if (!matchesLoginPortal(userDoc.role || 'EMPLOYEE', otpDoc.portalRole)) {
+      return NextResponse.json(
+        { success: false, message: 'This account is not eligible to sign in through this role-specific link.' },
+        { status: 403 }
       );
     }
 

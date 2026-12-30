@@ -19,9 +19,15 @@ export const getOrdinal = (n: number): string => {
   return 'th';
 };
 
-// Formats date into "03rd Oct, 2026" or "12th Sept. 2026"
-export const formatCertificateDate = (dateStr?: string, withPeriodForSept: boolean = false): string => {
-  if (!dateStr) return '';
+export interface CertificateDateParts {
+  day: string;
+  ordinal: string;
+  rest: string;
+}
+
+// Split the date so the ordinal can be rendered as real superscript in the PDF.
+export const getCertificateDateParts = (dateStr?: string, withPeriodForSept: boolean = false): CertificateDateParts => {
+  if (!dateStr) return { day: '', ordinal: '', rest: '' };
   try {
     const parts = dateStr.split('-');
     if (parts.length === 3) {
@@ -35,11 +41,11 @@ export const formatCertificateDate = (dateStr?: string, withPeriodForSept: boole
         'Jul', 'Aug', withPeriodForSept ? 'Sept.' : 'Sept', 'Oct', 'Nov', 'Dec'
       ];
       if (monthIdx >= 0 && monthIdx < 12) {
-        return `${dayPadded}${ordinal} ${months[monthIdx]} ${year}`;
+        return { day: dayPadded, ordinal, rest: `${months[monthIdx]} ${year}` };
       }
     }
     const d = new Date(dateStr);
-    if (isNaN(d.getTime())) return dateStr;
+    if (isNaN(d.getTime())) return { day: '', ordinal: '', rest: dateStr };
     const dayNum = d.getDate();
     const dayPadded = String(dayNum).padStart(2, '0');
     const ordinal = getOrdinal(dayNum);
@@ -47,10 +53,26 @@ export const formatCertificateDate = (dateStr?: string, withPeriodForSept: boole
       'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
       'Jul', 'Aug', withPeriodForSept ? 'Sept.' : 'Sept', 'Oct', 'Nov', 'Dec'
     ];
-    return `${dayPadded}${ordinal} ${months[d.getMonth()]} ${d.getFullYear()}`;
+    return { day: dayPadded, ordinal, rest: `${months[d.getMonth()]} ${d.getFullYear()}` };
   } catch {
-    return dateStr;
+    return { day: '', ordinal: '', rest: dateStr };
   }
+};
+
+// Retained for callers that need a plain-text version of the formatted date.
+export const formatCertificateDate = (dateStr?: string, withPeriodForSept: boolean = false): string => {
+  const { day, ordinal, rest } = getCertificateDateParts(dateStr, withPeriodForSept);
+  return day ? `${day}${ordinal} ${rest}` : rest;
+};
+
+const CertificateDate = ({ date, withPeriodForSept = false }: { date?: string; withPeriodForSept?: boolean }) => {
+  const { day, ordinal, rest } = getCertificateDateParts(date, withPeriodForSept);
+  if (!day) return <>{rest}</>;
+  return (
+    <>
+      {day}<sup style={{ fontSize: '65%', lineHeight: 0, verticalAlign: 'super' }}>{ordinal}</sup>{' '}{rest}
+    </>
+  );
 };
 
 export const CertificateDocument = forwardRef<HTMLDivElement, CertificateDocumentProps>(
@@ -68,9 +90,9 @@ export const CertificateDocument = forwardRef<HTMLDivElement, CertificateDocumen
     const collegeName = certificate.collegeName || 'Institute of Engineering and Technology, MLSU, Udaipur (Raj)';
     const internshipRole = certificate.internshipRole || 'Cloud & DevOps Intern';
 
-    const formattedStartDate = formatCertificateDate(certificate.startDate || '2026-06-08');
-    const formattedCompletionDate = formatCertificateDate(certificate.completionDate || '2026-09-12', true);
-    const formattedIssueDate = formatCertificateDate(certificate.issueDate || '2026-10-03');
+    const startDate = certificate.startDate || '2026-06-08';
+    const completionDate = certificate.completionDate || '2026-09-12';
+    const issueDate = certificate.issueDate || '2026-10-03';
 
     // Dynamic pronouns based on salutation
     const isFemale = salutation.toLowerCase().includes('ms') || salutation.toLowerCase().includes('mrs');
@@ -132,7 +154,7 @@ export const CertificateDocument = forwardRef<HTMLDivElement, CertificateDocumen
           className="text-right font-bold text-[10.5pt] text-black"
           style={{ fontFamily: 'Calibri, Arial, sans-serif', marginTop: '4mm' }}
         >
-          Date: {formattedIssueDate}
+          Date: <CertificateDate date={issueDate} />
         </div>
 
         {/* 3. CERTIFICATE HEADINGS (Positioned ~100-120px below divider line) */}
@@ -167,13 +189,13 @@ export const CertificateDocument = forwardRef<HTMLDivElement, CertificateDocumen
             internship as an{' '}
             <strong className="font-bold text-black">{internshipRole}</strong> at{' '}
             <strong className="font-bold text-black">{companyName}</strong>, during the period
-            from <strong className="font-bold text-black">{formattedStartDate}</strong> to{' '}
-            <strong className="font-bold text-black">{formattedCompletionDate}</strong>.
+            from <strong className="font-bold text-black"><CertificateDate date={startDate} /></strong> to{' '}
+            <strong className="font-bold text-black"><CertificateDate date={completionDate} withPeriodForSept /></strong>.
           </p>
 
           <p style={{ marginBottom: '4.8mm' }} className="text-justify">
             {pronounSubject} has completed training successfully on{' '}
-            <strong className="font-bold text-black">{formattedCompletionDate}</strong>.
+            <strong className="font-bold text-black"><CertificateDate date={completionDate} withPeriodForSept /></strong>.
           </p>
 
           <p className="text-justify">

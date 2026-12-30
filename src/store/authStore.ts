@@ -349,13 +349,13 @@ export function useAuthStore() {
     }
   };
 
-  const requestOtp = async (email: string): Promise<{ success: boolean; message: string }> => {
+  const requestOtp = async (email: string, portalRole?: LoginPayload['portalRole']): Promise<{ success: boolean; message: string }> => {
     try {
       const cleanEmail = email.trim().toLowerCase();
       const response = await fetch('/api/v1/auth/request-otp', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: cleanEmail }),
+        body: JSON.stringify({ email: cleanEmail, portalRole }),
       });
       const data = await response.json();
       if (data.success) {

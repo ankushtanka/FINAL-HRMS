@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, Suspense } from 'react';
-import { useRouter } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import Image from 'next/image';
 import { useAuthStore } from '@/store/authStore';
@@ -22,6 +22,9 @@ import {
 
 function LoginFormContent() {
   const router = useRouter();
+  const searchParams = useSearchParams();
+  const portalRole = searchParams.get('portalRole')?.toLowerCase();
+  const validPortalRole = ['admin', 'manager', 'employee', 'intern'].includes(portalRole || '') ? portalRole : undefined;
   const { login, requestOtp, isAuthenticated, isHydrated, getRoleDashboardRoute } = useAuthStore();
 
   const [authMode, setAuthMode] = useState<'PASSWORD' | 'OTP'>('PASSWORD');
@@ -52,7 +55,7 @@ function LoginFormContent() {
     setSuccessMessage(null);
 
     try {
-      const res = await login({ identifier: identifier.trim(), password, rememberMe });
+      const res = await login({ identifier: identifier.trim(), password, rememberMe, portalRole: validPortalRole as 'admin' | 'manager' | 'employee' | 'intern' | undefined });
 
       if (res.requiresTwoFactor && res.twoFactorToken) {
         router.push(`/verify-otp?email=${encodeURIComponent(identifier.trim())}&twoFactorToken=${res.twoFactorToken}`);
@@ -84,11 +87,12 @@ function LoginFormContent() {
     setSuccessMessage(null);
 
     try {
-      const res = await requestOtp(identifier.trim());
+      const res = await requestOtp(identifier.trim(), validPortalRole as 'admin' | 'manager' | 'employee' | 'intern' | undefined);
       if (res.success) {
         setSuccessMessage(res.message || 'A 6-digit verification code has been sent to your email.');
         setTimeout(() => {
-          router.push(`/verify-otp?email=${encodeURIComponent(identifier.trim().toLowerCase())}`);
+          const portalQuery = validPortalRole ? `&portalRole=${validPortalRole}` : '';
+          router.push(`/verify-otp?email=${encodeURIComponent(identifier.trim().toLowerCase())}${portalQuery}`);
         }, 1200);
       } else {
         setErrorMessage(res.message || 'Failed to send OTP verification code.');
@@ -101,7 +105,7 @@ function LoginFormContent() {
   };
 
   return (
-    <div className="min-h-screen w-full bg-[#FFFCF8] font-sans text-slate-900 lg:h-[100svh] lg:min-h-[680px]">
+    <div className="min-h-screen w-full bg-hrms-bg font-sans text-slate-900 lg:h-[100svh] lg:min-h-[680px]">
       <div className="grid min-h-screen grid-cols-1 lg:h-full lg:min-h-0 lg:grid-cols-[52%_48%]">
         <aside className="relative hidden min-h-screen overflow-hidden lg:flex lg:min-h-0 lg:flex-col lg:justify-between">
           <Image src="/login-team.jpg" alt="Colleagues working together in a bright office" fill priority sizes="52vw" className="object-cover object-center" />
@@ -139,7 +143,7 @@ function LoginFormContent() {
           <div className="mb-4 inline-flex items-center gap-2 rounded-full bg-orange-100/80 px-3.5 py-1.5 text-[10px] font-extrabold uppercase tracking-[0.12em] text-orange-800 ring-1 ring-orange-200/70">
             <Lock className="h-3.5 w-3.5" /> Secure workspace
           </div>
-          <h1 className="text-4xl font-extrabold leading-none tracking-[-0.045em] text-slate-950 sm:text-5xl">Welcome back</h1>
+          <h1 className="text-4xl font-extrabold leading-none tracking-[-0.045em] text-slate-950 sm:text-5xl">{validPortalRole ? `${validPortalRole[0].toUpperCase()}${validPortalRole.slice(1)} sign in` : 'Welcome back'}</h1>
           <p className="mt-2 text-sm leading-6 text-slate-500 sm:text-base">Sign in to your Infinitive Cloud account.</p>
         </div>
 
@@ -254,7 +258,7 @@ function LoginFormContent() {
             <button
               type="submit"
               disabled={isLoading}
-              className="group flex w-full items-center justify-center gap-2 rounded-full bg-gradient-to-r from-orange-500 to-orange-600 py-4 text-sm font-extrabold text-slate-950 shadow-lg shadow-orange-600/20 transition hover:-translate-y-0.5 hover:from-orange-600 hover:to-orange-700 hover:shadow-xl disabled:translate-y-0 disabled:opacity-60 cursor-pointer"
+              className="theme-primary-button group flex w-full items-center justify-center gap-2 rounded-full py-4 text-sm font-extrabold shadow-lg shadow-orange-600/20 transition hover:-translate-y-0.5 hover:shadow-xl disabled:translate-y-0 disabled:opacity-60 cursor-pointer"
             >
               {isLoading ? (
                 <>
@@ -293,7 +297,7 @@ function LoginFormContent() {
             <button
               type="submit"
               disabled={isLoading}
-              className="flex w-full items-center justify-center gap-2 rounded-full bg-gradient-to-r from-orange-500 to-orange-600 py-4 text-sm font-extrabold text-slate-950 shadow-lg shadow-orange-600/20 transition hover:-translate-y-0.5 hover:from-orange-600 hover:to-orange-700 hover:shadow-xl disabled:translate-y-0 disabled:opacity-60 cursor-pointer"
+              className="theme-primary-button flex w-full items-center justify-center gap-2 rounded-full py-4 text-sm font-extrabold shadow-lg shadow-orange-600/20 transition hover:-translate-y-0.5 hover:shadow-xl disabled:translate-y-0 disabled:opacity-60 cursor-pointer"
             >
               {isLoading ? (
                 <>
@@ -343,7 +347,7 @@ export default function LoginPage() {
   return (
     <Suspense
       fallback={
-        <div className="flex min-h-screen w-full items-center justify-center bg-[#FFFCF8] font-sans text-slate-900">
+        <div className="flex min-h-screen w-full items-center justify-center bg-hrms-bg font-sans text-slate-900">
           <div className="flex flex-col items-center gap-3">
             <div className="h-10 w-10 animate-spin rounded-full border-4 border-orange-500 border-t-transparent" />
             <p className="text-xs font-semibold text-slate-500">Loading sign-in portal...</p>

@@ -3,13 +3,14 @@ import { connectToDatabase } from '@/lib/mongodb';
 import { generateNumericOTP, hashToken } from '@/lib/cryptoAuth';
 import { sendOtpEmail } from '@/lib/email';
 import { logAuditEvent } from '@/lib/audit';
+import { matchesLoginPortal } from '@/lib/roleUtils';
 
 export const dynamic = 'force-dynamic';
 
 export async function POST(req: NextRequest) {
   try {
     const body = await req.json();
-    const { email, purpose = 'LOGIN' } = body;
+    const { email, purpose = 'LOGIN', portalRole } = body;
 
     if (!email || typeof email !== 'string') {
       return NextResponse.json(
@@ -80,6 +81,7 @@ export async function POST(req: NextRequest) {
           id: empDoc.id || empDoc.employeeId,
           name: `${empDoc.firstName || ''} ${empDoc.lastName || ''}`.trim() || 'Employee',
           email: empDoc.email,
+          role: empDoc.role || (String(empDoc.status || '').toUpperCase() === 'INTERN' ? 'INTERN' : 'EMPLOYEE'),
           status: empDoc.status || 'Active',
         };
       }
@@ -115,6 +117,15 @@ export async function POST(req: NextRequest) {
       });
     }
 
+    // Role-specific portals must also be enforced for passwordless OTP sign-in.
+    if (!matchesLoginPortal(userDoc.role, portalRole)) {
+      await new Promise((res) => setTimeout(res, 300));
+      return NextResponse.json({
+        success: true,
+        message: 'If the account is eligible, a verification code has been sent.',
+      });
+    }
+
     // Generate 6-digit numeric OTP via crypto.randomInt(100000, 1000000)
     const rawOtp = generateNumericOTP(6);
     const otpHash = hashToken(rawOtp);
@@ -133,6 +144,7 @@ export async function POST(req: NextRequest) {
       email: cleanEmail,
       otpHash,
       purpose,
+      portalRole: portalRole || null,
       expiresAt,
       attempts: 0,
       createdAt: now,
